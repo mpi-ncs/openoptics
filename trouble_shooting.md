@@ -22,5 +22,5 @@ but the host's ``~/.openoptics`` is read-only, set
 
 ### ``ModuleNotFoundError: No module named 'fastapi'``
 
-Install the dashboard extra: ``pip install "openoptics-dcn[dashboard]"``
+Install the dashboard extra: ``pip install "openoptics[dashboard]"``
 (or ``[mininet]`` / ``[all]``, which pull it in transitively).

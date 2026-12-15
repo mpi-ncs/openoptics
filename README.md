@@ -15,7 +15,7 @@ Easy design, testing, and deployment of optical datacenter networks for everyone
 
 *Latest News* 🔥
 
-- [2026/03] [OpenOptics](https://ymlei.github.io/assets/OpenOptics_CR.pdf) has been accepted by NSDI'26!
+- [2026/03] [OpenOptics](https://www.usenix.org/conference/nsdi26/presentation/lei-optical) has been accepted by NSDI'26!
 
 ---
 
@@ -35,6 +35,11 @@ Supported backends:
 OpenOptics has three installation paths — pick the one that matches the backend
 you need.
 
+> **Renamed on PyPI:** the package is now `openoptics` (formerly `openoptics-dcn`).
+> If you have the old package, run `pip uninstall openoptics-dcn` *before*
+> installing `openoptics`, since both install into the same `openoptics/` directory.
+> `import openoptics` and the command-line tools are unchanged.
+
 ## For the Mininet backend: Docker image + `pip install`
 
 The `ymlei/openoptics:latest` image ships a fully built BMv2, Mininet, and
@@ -51,7 +56,7 @@ sudo docker run --privileged -dit --network host --name openoptics \
 sudo docker exec -it openoptics bash
 
 # Inside the container:
-pip install "openoptics-dcn[mininet]"
+pip install "openoptics[mininet]"
 openoptics-gen-examples          # copies ./examples/ into cwd
 python3 examples/mininet_routing_direct_perhop.py
 ```
@@ -74,7 +79,7 @@ dependencies (Intel SDE, P4 compiler) live on the switches and are invoked
 over SSH.
 
 ```bash
-pip install "openoptics-dcn[tofino]"
+pip install "openoptics[tofino]"
 openoptics-gen-config            # writes ./openoptics-tofino.toml
 # edit the placeholders (USER, jumphost.example.com, IPs, MACs), then run
 # a Tofino example — see docs/tofino-backend.md for a full walkthrough.
@@ -94,7 +99,7 @@ standard ns-3 **contrib module**, and the helper CLI links everything up:
 sudo apt install git g++ cmake python3-dev python3-setuptools \
                  libgsl-dev libxml2-dev pkg-config
 
-pip install "openoptics-dcn[ns3]"
+pip install "openoptics[ns3]"
 
 # clones pinned ns-3 (default ns-3.44), symlinks our contrib module in,
 # and runs ./ns3 configure --enable-python-bindings && ./ns3 build

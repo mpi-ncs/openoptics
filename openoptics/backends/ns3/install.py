@@ -27,7 +27,7 @@ The helper:
 4. Prints the two shell exports the backend needs at runtime.
 
 Only the Python standard library is used; this script is safe to invoke from a
-minimal ``pip install 'openoptics-dcn[ns3]'``.
+minimal ``pip install 'openoptics[ns3]'``.
 """
 from __future__ import annotations
 

@@ -115,7 +115,7 @@ WORKDIR /root
 #     docker run --privileged -dit --network host --name oo ymlei/openoptics:latest /bin/bash
 #     docker exec -it oo bash
 #     # inside the container:
-#     pip install "openoptics-dcn[mininet]"
+#     pip install "openoptics[mininet]"
 #     openoptics-gen-examples        # copies bundled examples/ into cwd
 #     python3 examples/mininet_routing_direct_perhop.py
 #

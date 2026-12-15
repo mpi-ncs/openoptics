@@ -10,7 +10,7 @@ Follow the [Quick Start](../quickstart) to install OpenOptics if you haven't.
 
 ## Step 1: Get the bundled tutorials
 
-After `pip install "openoptics-dcn[mininet]"`, copy the bundled tutorials into
+After `pip install "openoptics[mininet]"`, copy the bundled tutorials into
 your current working directory and `cd` in:
 
 ```bash

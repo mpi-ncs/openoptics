@@ -36,7 +36,7 @@ sudo apt install -y git g++ cmake pkg-config python3-dev \
                     python3-setuptools libgsl-dev libxml2-dev
 
 # 2. OpenOptics itself
-pip install "openoptics-dcn[ns3]"
+pip install "openoptics[ns3]"
 pip install cppyy                     # required by ns-3's Python bindings
 
 # 3. Build ns-3 with the OpenOptics contrib module linked in.
