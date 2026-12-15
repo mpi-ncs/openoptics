@@ -53,7 +53,8 @@ class Ns3ScenarioTests(unittest.TestCase):
 
     def _flow_stats(self, backend):
         """Pull (tx, rx, lost) totals across every observed flow."""
-        ns = backend._ns
+        # net.start() ends in backend.stop(), which clears backend._ns.
+        from ns import ns
         backend._flow_monitor.CheckForLostPackets()
         classifier = ns.DynamicCast["ns3::Ipv4FlowClassifier"](
             backend._flow_helper.GetClassifier()

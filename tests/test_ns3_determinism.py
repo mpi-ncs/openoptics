@@ -110,7 +110,8 @@ class DeterministicPathTests(unittest.TestCase):
 
     def _flow_table(self, backend):
         """Return {(src_ip, dst_ip): (tx, rx, min_ns, max_ns)}."""
-        ns = backend._ns
+        # net.start() ends in backend.stop(), which clears backend._ns.
+        from ns import ns
         backend._flow_monitor.CheckForLostPackets()
         classifier = ns.DynamicCast["ns3::Ipv4FlowClassifier"](
             backend._flow_helper.GetClassifier()
