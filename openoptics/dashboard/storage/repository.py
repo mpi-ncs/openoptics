@@ -113,10 +113,13 @@ class Repository:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield
+                self._conn.execute("COMMIT")
             except BaseException:
-                self._conn.execute("ROLLBACK")
+                # A failed COMMIT can leave the transaction open, or SQLite may
+                # already have rolled it back (e.g. disk full).
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
                 raise
-            self._conn.execute("COMMIT")
 
     # -- epochs ----------------------------------------------------------
 

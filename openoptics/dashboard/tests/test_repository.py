@@ -110,6 +110,27 @@ class TestRepository(unittest.TestCase):
         self.repo.insert_samples([good])
         self.assertEqual(len(self.repo.query_samples(epoch.id)), 1)
 
+    def test_a_failed_commit_saves_nothing_and_does_not_block_later_writes(self):
+        epoch = self.repo.create_epoch("ep")
+        insert = ("INSERT INTO metric_samples "
+                  "(epoch_id, metric_type, device, value, timestep, timestamp) "
+                  "VALUES (?, 'queue_depth', 'tor0', 1, 0, 0)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.repo._transaction():
+                # Foreign keys are now checked by COMMIT, so that is what fails.
+                self.repo._conn.execute("PRAGMA defer_foreign_keys = ON")
+                self.repo._conn.execute(insert, (epoch.id,))
+                self.repo._conn.execute(insert, (12345,))
+        self.assertEqual(self.repo.query_samples(epoch.id), [])
+        self.assertEqual(self.repo.create_unique_epoch("ep").display_name, "ep (1)")
+
+    def test_an_error_sqlite_already_rolled_back_is_still_reported(self):
+        with self.assertRaisesRegex(sqlite3.OperationalError, "disk is full"):
+            with self.repo._transaction():
+                self.repo._conn.execute("ROLLBACK")   # as SQLite does itself
+                raise sqlite3.OperationalError("database or disk is full")
+        self.repo.create_unique_epoch("next")
+
     def test_two_processes_starting_together_get_different_names(self):
         """Two connections to one file, as two simulations would have."""
         path = Path(self._tmpdir.name) / "shared.sqlite3"
