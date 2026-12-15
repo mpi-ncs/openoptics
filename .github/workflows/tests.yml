@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run Mininet backend tests
-        run: python3 -m unittest tests.test_backend.TestMininetBackendLinkBandwidth
+        run: python3 .github/scripts/unittest_no_skips.py tests.test_backend.TestMininetBackendLinkBandwidth
 
   dashboard-tests:
     runs-on: ubuntu-24.04
@@ -58,11 +58,8 @@ jobs:
         # httpx is needed by fastapi.testclient only, not at runtime.
         run: pip install -e ".[dashboard]" httpx
 
-      - name: Check that the web API tests will not be skipped
-        run: python3 -c "from fastapi.testclient import TestClient"
-
       - name: Run dashboard tests
-        run: python3 -m unittest discover openoptics/dashboard/tests
+        run: python3 .github/scripts/unittest_no_skips.py discover openoptics/dashboard/tests
 
   ns3-tests:
     runs-on: ubuntu-24.04
@@ -110,10 +107,7 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-      - name: Check that the ns-3 tests will not be skipped
-        run: |
-          echo "PYTHONPATH=$NS3_DIR/build/bindings/python" >> "$GITHUB_ENV"
-          PYTHONPATH="$NS3_DIR/build/bindings/python" python3 -c "from ns import ns; ns.Simulator.Destroy()"
-
       - name: Run ns-3 tests
-        run: python3 -m unittest discover -s tests -p "test_ns3*.py"
+        env:
+          PYTHONPATH: ${{ env.NS3_DIR }}/build/bindings/python
+        run: python3 .github/scripts/unittest_no_skips.py discover -s tests -p "test_ns3*.py"
