@@ -69,16 +69,18 @@ class NetTest(unittest.TestCase):
 class DeliveryTests(NetTest):
 
     def test_overload_is_held_not_lost(self):
-        """100 Mbps over a circuit that is there a third of the time, with
-        every option at its default. The old sender lost 1 packet in 3."""
-        net = make_net(round_robin(4), nb_node=4, simulation_stop_s=0.5)
+        """Default slices (128 ms) and guardband, 100 Mbps. A slice's worth of
+        packets is far more than the device's own queue of 100; the old sender
+        overflowed it and delivered 637 of these 3,660 packets."""
+        net = make_net(round_robin(4), nb_node=4, time_slice_duration_us=None,
+                       guardband_us=None, simulation_stop_s=0.5)
+        self.assertEqual((net.time_slice_duration_us, net.guardband_us),
+                         (128_000, 25_000))
         flow = net.udp_traffic().flow(0, 1, rate="100Mbps", start_s=0.0001,
-                                      duration_s=0.3).install()[0]
+                                      stop_s=0.3).install()[0]
         run(net)
         stats = flow.stats()
-        self.assertGreater(stats.tx_packets, 3_000)
-        self.assertEqual(stats.rx_packets, stats.tx_packets)
-        self.assertGreater(int(net._backend._tor_switches[0].GetHeldCount()), 0)
+        self.assertEqual((stats.tx_packets, stats.rx_packets), (3_660, 3_660))
 
     def test_tcp_delivers_every_byte_exactly_once(self):
         size = 300_001
@@ -285,6 +287,9 @@ class WarningTests(NetTest):
                 self.assertEqual(len(messages(caught, "h0 -> h1")), 0 if fits else 1)
                 run(net)
                 self.assertEqual(flow.stats().rx_packets, 5 if fits else 0)
+                # Found behind the source-route header, so matched to the flow.
+                self.assertEqual(dict(flow.stats().switch_drops),
+                                 {} if fits else {"TOO_BIG_FOR_SLICE": 5})
 
     def test_static_topology_warns_about_any_guardband(self):
         for guardband_us, expect in ((0, 0), (1, 1)):
