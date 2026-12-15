@@ -1,6 +1,6 @@
 """Copy the bundled examples/ folder into the user's working directory.
 
-Run after ``pip install openoptics-dcn``::
+Run after ``pip install openoptics``::
 
     openoptics-gen-examples                  # writes ./examples/
     openoptics-gen-examples -o my_examples   # custom destination

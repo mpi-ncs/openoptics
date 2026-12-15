@@ -12,9 +12,9 @@ from openoptics.backends.base import BackendBase, SwitchHandle
 
 
 _EXTRA_HINTS = {
-    "Mininet": "pip install 'openoptics-dcn[mininet]' (also requires BMv2 installed at /behavioral-model, typically provided by the Docker image ymlei/openoptics)",
-    "Tofino":  "pip install 'openoptics-dcn[tofino]' (also requires SSH access to a switch with the Tofino SDE installed)",
-    "ns3":     "pip install 'openoptics-dcn[ns3]' (also requires an ns-3 installation; set NS3_DIR)",
+    "Mininet": "pip install 'openoptics[mininet]' (also requires BMv2 installed at /behavioral-model, typically provided by the Docker image ymlei/openoptics)",
+    "Tofino":  "pip install 'openoptics[tofino]' (also requires SSH access to a switch with the Tofino SDE installed)",
+    "ns3":     "pip install 'openoptics[ns3]' (also requires an ns-3 installation; set NS3_DIR)",
 }
 
 

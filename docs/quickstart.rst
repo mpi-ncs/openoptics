@@ -44,7 +44,7 @@ Inside the container (which drops you in ``/root``):
 
 .. code-block:: bash
 
-   pip install "openoptics-dcn[mininet]"
+   pip install "openoptics[mininet]"
 
 This pulls the Python package plus the Mininet-Python bindings, Thrift,
 FastAPI, and Uvicorn (for the in-process dashboard).

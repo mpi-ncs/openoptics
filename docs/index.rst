@@ -17,7 +17,7 @@ OpenOptics: Democratizing Optical DCNs
 
 .. note::
 
-   - The OpenOptics `paper <https://ymlei.github.io/assets/OpenOptics_CR.pdf>`_ has been accepted by NSDI'26!
+   - The OpenOptics `paper <https://www.usenix.org/conference/nsdi26/presentation/lei-optical>`_ has been accepted by NSDI'26!
 
 OpenOptics is a general framework for realizing different optical data center network architectures in a plug-and-play manner.
 With OpenOptics, users can deploy customized optical data center networks on the testbed, emulation, or simulation with ~10 lines of Python code.

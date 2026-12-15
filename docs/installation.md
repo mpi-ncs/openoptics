@@ -19,7 +19,7 @@ sudo docker run --privileged -dit --network host \
 sudo docker exec -it openoptics bash
 
 # Inside the container:
-pip install "openoptics-dcn[mininet]"
+pip install "openoptics[mininet]"
 openoptics-gen-examples          # copies ./examples/
 python3 examples/mininet_routing_direct_perhop.py
 ```
@@ -43,7 +43,7 @@ The Tofino backend's heavy dependencies (Intel SDE, P4 compiler) live on the
 switches and are invoked over SSH. Your workstation only needs Python:
 
 ```bash
-pip install "openoptics-dcn[tofino]"
+pip install "openoptics[tofino]"
 openoptics-gen-config            # writes ./openoptics-tofino.toml
 # edit the placeholders for your testbed, then write a deploy script that
 # sets config_file="openoptics-tofino.toml".
@@ -64,7 +64,7 @@ sudo apt install -y git g++ cmake pkg-config python3-dev \
                     python3-setuptools libgsl-dev libxml2-dev
 
 # OpenOptics and ns-3's Python binding dependency:
-pip install "openoptics-dcn[ns3]"
+pip install "openoptics[ns3]"
 pip install cppyy
 
 # Clone ns-3, link the OpenOptics contrib module, and build it.
@@ -110,7 +110,7 @@ If you only need the topology generators, routing algorithms, or offline
 analysis (no hardware or emulation), install just the core:
 
 ```bash
-pip install openoptics-dcn
+pip install openoptics
 ```
 
 This pulls `networkx` and `numpy` and nothing else. Useful for algorithm

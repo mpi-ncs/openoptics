@@ -1,6 +1,6 @@
 """Copy the bundled tutorials/ folder into the user's working directory.
 
-Run after ``pip install openoptics-dcn``::
+Run after ``pip install openoptics``::
 
     openoptics-gen-tutorials                   # writes ./tutorials/
     openoptics-gen-tutorials -o my_tutorials   # custom destination

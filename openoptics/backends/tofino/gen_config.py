@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate a Tofino backend config template in the user's working directory.
 
-After ``pip install openoptics-dcn[tofino]``, run::
+After ``pip install openoptics[tofino]``, run::
 
     openoptics-gen-config                  # writes ./openoptics-tofino.toml
     openoptics-gen-config -o mytestbed.toml

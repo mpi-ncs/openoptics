@@ -3,7 +3,7 @@ requires = ["setuptools>=64", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "openoptics-dcn"
+name = "openoptics"
 version = "0.0.3"
 description = "A research framework for designing, testing, and deploying optical datacenter networks"
 readme = "README.md"
@@ -50,9 +50,9 @@ Paper = "https://arxiv.org/abs/2411.18319"
 # (`/behavioral-model/targets/*`) and kernel plumbing must come from the
 # environment — `pip install mininet` only provides the Python side.  Use the
 # `ymlei/openoptics:latest` Docker image for a ready-to-go setup.
-mininet = ["openoptics-dcn[dashboard]", "mininet>=2.3.0.dev6", "thrift>=0.22.0"]
+mininet = ["openoptics[dashboard]", "mininet>=2.3.0.dev6", "thrift>=0.22.0"]
 # `tofino` and `ns3` inline the dashboard deps rather than chaining
-# `openoptics-dcn[dashboard]`: pip's resolver silently drops self-referential
+# `openoptics[dashboard]`: pip's resolver silently drops self-referential
 # extras during editable reinstalls, so the chain doesn't actually pull
 # matplotlib / fastapi / uvicorn / jinja2 in.  Keep these four lists in sync
 # with the standalone `dashboard` extra below.
@@ -85,7 +85,7 @@ dashboard = [
 ]
 dev = ["pytest", "build", "twine"]
 all = [
-    "openoptics-dcn[mininet,tofino,ns3,dashboard]",
+    "openoptics[mininet,tofino,ns3,dashboard]",
 ]
 
 [tool.setuptools]

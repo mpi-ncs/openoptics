@@ -28,7 +28,7 @@ This document covers:
 Install the package and generate a config template in your project directory:
 
 ```bash
-pip install "openoptics-dcn[tofino]"
+pip install "openoptics[tofino]"
 cd ~/my-testbed
 openoptics-gen-config                 # writes ./openoptics-tofino.toml
 # edit openoptics-tofino.toml to fill in USER, jumphost.example.com,
@@ -67,7 +67,7 @@ python3 examples/tofino_4node_2link_direct.py
 
 The Tofino backend runs from a plain Python environment — no Docker image is
 needed, since the SDE and P4 toolchain live on the switches and are invoked
-over SSH. `pip install "openoptics-dcn[tofino]"` pulls in `paramiko` (and
+over SSH. `pip install "openoptics[tofino]"` pulls in `paramiko` (and
 `tomli` on Python < 3.11); that's the full dependency set on the workstation
 side.
 
