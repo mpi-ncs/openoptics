@@ -1,6 +1,8 @@
 # Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
 # License: Creative Commons NC BY SA 4.0
+import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -80,10 +82,57 @@ class TestRepository(unittest.TestCase):
             MetricSample("drop_count", "tor0", 5, 0, now, epoch.id, {}),
             MetricSample("queue_depth", "tor1", 2, 0, now, epoch.id, {}),
         ])
-        depth_only = self.repo.query_samples(epoch.id, metric_type="queue_depth")
-        self.assertEqual({s.device for s in depth_only}, {"tor0", "tor1"})
-        tor0_only = self.repo.query_samples(epoch.id, device="tor0")
-        self.assertEqual({s.metric_type for s in tor0_only}, {"queue_depth", "drop_count"})
+        other = self.repo.create_epoch("other")
+        self.repo.insert_samples([
+            MetricSample("queue_depth", "tor0", 99, 0, now, other.id, {}),
+        ])
+
+        def rows(**kw):
+            return sorted((s.metric_type, s.device, s.value)
+                          for s in self.repo.query_samples(epoch.id, **kw))
+
+        self.assertEqual(rows(metric_type="queue_depth"),
+                         [("queue_depth", "tor0", 1), ("queue_depth", "tor1", 2)])
+        self.assertEqual(rows(device="tor0"),
+                         [("drop_count", "tor0", 5), ("queue_depth", "tor0", 1)])
+        self.assertEqual(rows(metric_type="queue_depth", device="tor1"),
+                         [("queue_depth", "tor1", 2)])
+
+    def test_a_batch_is_saved_completely_or_not_at_all(self):
+        epoch = self.repo.create_epoch("ep")
+        now = time.time()
+        good = MetricSample("queue_depth", "tor0", 1, 0, now, epoch.id, {})
+        bad = MetricSample("queue_depth", "tor0", 1, 0, now, 12345, {})
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repo.insert_samples([good, bad, good])
+        self.assertEqual(self.repo.query_samples(epoch.id), [])
+        # The failure must not leave a transaction open.
+        self.repo.insert_samples([good])
+        self.assertEqual(len(self.repo.query_samples(epoch.id)), 1)
+
+    def test_two_processes_starting_together_get_different_names(self):
+        """Two connections to one file, as two simulations would have."""
+        path = Path(self._tmpdir.name) / "shared.sqlite3"
+        repos = [Repository(path) for _ in range(4)]
+        self.addCleanup(lambda: [r.close() for r in repos])
+        barrier, names, errors = threading.Barrier(4), [], []
+
+        def create(repo):
+            try:
+                for _ in range(10):
+                    barrier.wait(timeout=10)
+                    names.append(repo.create_unique_epoch("same").display_name)
+            except Exception as e:
+                errors.append(e)
+                barrier.abort()
+
+        threads = [threading.Thread(target=create, args=(r,)) for r in repos]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(set(names)), 40)
 
     def test_distinct_devices(self):
         epoch = self.repo.create_epoch("ep3")

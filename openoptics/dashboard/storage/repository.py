@@ -18,6 +18,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
@@ -103,21 +104,43 @@ class Repository:
                     mt,
                 )
 
+    @contextmanager
+    def _transaction(self):
+        """All of the block's writes are saved, or none of them."""
+        with self._lock:
+            # IMMEDIATE takes the write lock up front, so other processes
+            # cannot write between this block's reads and its writes.
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
     # -- epochs ----------------------------------------------------------
 
     def create_epoch(self, display_name: str) -> Epoch:
-        now = time.time()
         with self._lock:
-            cur = self._conn.execute(
-                "INSERT INTO epochs (display_name, created_at) VALUES (?, ?)",
-                (display_name, now),
-            )
-            return Epoch(
-                id=cur.lastrowid,
-                display_name=display_name,
-                created_at=now,
-                topo_image_url=None,
-            )
+            return self._insert_epoch(display_name)
+
+    def create_unique_epoch(self, seed: str) -> Epoch:
+        """Create an epoch named ``seed``, or ``seed (N)`` if that is taken."""
+        with self._transaction():
+            return self._insert_epoch(self._unique_name(seed))
+
+    def _insert_epoch(self, display_name: str) -> Epoch:
+        now = time.time()
+        cur = self._conn.execute(
+            "INSERT INTO epochs (display_name, created_at) VALUES (?, ?)",
+            (display_name, now),
+        )
+        return Epoch(
+            id=cur.lastrowid,
+            display_name=display_name,
+            created_at=now,
+            topo_image_url=None,
+        )
 
     def set_epoch_topo_url(self, epoch_id: int, url: str) -> None:
         with self._lock:
@@ -153,10 +176,13 @@ class Repository:
     def next_epoch_display_name(self, seed: str) -> str:
         """Return ``seed`` or ``seed (N)`` such that the result is unique."""
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT display_name FROM epochs WHERE display_name LIKE ?",
-                (f"{seed}%",),
-            ).fetchall()
+            return self._unique_name(seed)
+
+    def _unique_name(self, seed: str) -> str:
+        rows = self._conn.execute(
+            "SELECT display_name FROM epochs WHERE display_name LIKE ?",
+            (f"{seed}%",),
+        ).fetchall()
         taken = {r["display_name"] for r in rows}
         if seed not in taken:
             return seed
@@ -203,7 +229,7 @@ class Repository:
         ]
         if not batch:
             return
-        with self._lock:
+        with self._transaction():
             self._conn.executemany(
                 "INSERT INTO metric_samples "
                 "(epoch_id, metric_type, device, labels_json, value, timestep, timestamp) "

@@ -49,8 +49,7 @@ class DashboardService:
 
     def begin_epoch(self, seed: Optional[str] = None) -> Epoch:
         seed = seed or datetime.now().strftime("%d-%m-%Y %H:%M:%S")
-        name = self.repo.next_epoch_display_name(seed)
-        self.epoch = self.repo.create_epoch(name)
+        self.epoch = self.repo.create_unique_epoch(seed)
         return self.epoch
 
     def update_topology(self, slice_to_topo) -> None:

@@ -1,6 +1,6 @@
 # Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
 # License: Creative Commons NC BY SA 4.0
-import asyncio
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -47,7 +47,11 @@ class TestDeviceMetricCollector(unittest.TestCase):
 
         per_queue = [e for e in events if e.device != "network"]
         aggregates = [e for e in events if e.device == "network"]
-        self.assertEqual(len(per_queue), 4)  # 2 switches * 2 queues
+        self.assertEqual(
+            sorted((e.device, e.labels["port"], e.labels["queue"], e.value)
+                   for e in per_queue),
+            [("tor0", 0, 0, 3), ("tor0", 0, 1, 1),
+             ("tor1", 0, 0, 3), ("tor1", 0, 1, 1)])
         self.assertEqual(len(aggregates), 4)  # 2 switches * (queue_depth+drop_count)
 
         aggregate_by_type = {}
@@ -98,27 +102,6 @@ class TestDeviceMetricCollector(unittest.TestCase):
         self.assertEqual(by_queue_mean[1],  30.0)
         self.assertEqual(by_queue_max[1],   60.0)
         self.assertTrue(all(e.device == "tor0" for e in lat_mean + lat_max))
-
-    def test_sample_does_not_emit_negative_latency(self):
-        # Defence-in-depth: even if the collector got a (mean, max) tuple with
-        # a negative value (pre-fix PHV-truncated garbage that survived as -1),
-        # it must not be emitted as a sample. DeviceManager already filters
-        # these out, so we exercise the collector the same way — pq_latency
-        # missing the key means no events for (port, queue).
-        dm = FakeDeviceManager(switch_names=("tor0",))
-        dm.metric_payload = {
-            "tor0": {
-                "pq_depth": {(0, 0): 2},
-                # Empty — DeviceManager would have filtered the negative tuple.
-                "pq_latency": {},
-                "drop_ctr": 0,
-            },
-        }
-        c = DeviceMetricCollector(dm, nb_port=1, nb_queue=1, interval_s=0.05)
-        c.bind(self.repo, self.broker, self.epoch.id)
-        events = list(c._sample(timestep=0))
-        lat = [e for e in events if e.metric_type.startswith("queue_latency")]
-        self.assertEqual(lat, [])
 
     def test_sample_skips_latency_when_pq_latency_missing(self):
         # pq_latency absent: no queue_latency_* events should be emitted.
@@ -179,24 +162,66 @@ class TestDeviceMetricCollector(unittest.TestCase):
         ocs_events = [e for e in events if e.metric_type.startswith("ocs_schedule_")]
         self.assertEqual(ocs_events, [])
 
-    def test_start_writes_samples_to_repo(self):
-        c = DeviceMetricCollector(self.dm, nb_port=1, nb_queue=2, interval_s=0.05)
+    def _run_collector(self, until, **kw):
+        """Run the real polling thread until ``until()`` is true."""
+        c = DeviceMetricCollector(self.dm, nb_port=1, nb_queue=2, interval_s=0.01)
         c.bind(self.repo, self.broker, self.epoch.id)
+        c.settle_s = 0
+        c.start()
+        thread = c._thread
+        try:
+            deadline = time.monotonic() + 5
+            while not until() and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertTrue(until(), "collector did not get there within 5 s")
+        finally:
+            c.stop()
+        self.assertFalse(thread.is_alive())
+        return c
 
-        # Shorten the settling wait for testing.
-        orig_run = c._run
-        def fast_run():
-            c._stop.clear()
-            # Skip the 1 s settle — emit at least one tick quickly.
-            events = list(c._sample(c._timestep))
-            samples = [e for e in events if isinstance(e, MetricSample)]
-            self.repo.insert_samples(samples)
-        fast_run()
+    def test_polling_thread_saves_every_tick(self):
+        self.dm.metric_payload["tor1"]["drop_ctr"] = 7
+        stored = lambda: self.repo.query_samples(self.epoch.id)
+        self._run_collector(lambda: any(s.timestep == 2 for s in stored()))
+        for tick in (0, 1, 2):
+            rows = sorted(
+                (s.metric_type, s.device, s.labels.get("switch", ""),
+                 s.labels.get("queue", -1), s.value)
+                for s in stored() if s.timestep == tick)
+            self.assertEqual(rows, [
+                ("drop_count", "network", "tor0", -1, 0),
+                ("drop_count", "network", "tor1", -1, 7),
+                ("queue_depth", "network", "tor0", -1, 4),
+                ("queue_depth", "network", "tor1", -1, 4),
+                ("queue_depth", "tor0", "", 0, 3),
+                ("queue_depth", "tor0", "", 1, 1),
+                ("queue_depth", "tor1", "", 0, 3),
+                ("queue_depth", "tor1", "", 1, 1),
+            ])
 
-        stored = self.repo.query_samples(self.epoch.id)
-        self.assertGreater(len(stored), 0)
-        types = {s.metric_type for s in stored}
-        self.assertEqual(types, {"queue_depth", "drop_count"})
+    def test_polling_thread_survives_a_failed_poll_and_a_failed_save(self):
+        calls = {"poll": 0, "save": 0}
+        real_poll, real_save = self.dm.get_device_metric, self.repo.insert_samples
+
+        def poll():
+            calls["poll"] += 1
+            if calls["poll"] == 1:
+                raise OSError("switch went away")
+            return real_poll()
+
+        def save(samples):
+            calls["save"] += 1
+            if calls["save"] == 1:
+                raise sqlite3.OperationalError("disk full")
+            real_save(samples)
+
+        self.dm.get_device_metric, self.repo.insert_samples = poll, save
+        ticks = lambda: {s.timestep for s in self.repo.query_samples(self.epoch.id)}
+        with self.assertLogs("openoptics.dashboard.collectors.base", "ERROR") as logs:
+            self._run_collector(lambda: 2 in ticks())
+        self.assertNotIn(0, ticks())
+        self.assertNotIn(1, ticks())
+        self.assertEqual(len(logs.records), 2)
 
 
 if __name__ == "__main__":
