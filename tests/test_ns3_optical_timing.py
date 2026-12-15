@@ -25,12 +25,30 @@ class TorToOpticalSwitchTests(unittest.TestCase):
 
     def test_packets_around_every_slice_edge_take_the_right_circuit(self):
         """Destination 10 + s is queued for slice s. Whatever its arrival time
-        and the order of simultaneous events, it must leave on circuit s."""
+        and the order of simultaneous events, it must leave on circuit s, at the
+        first opening it fits in."""
+        wire, prop, slice_ns = wire_ns(111), 1_000, 100_000
+
+        def expected_ns(arrivals, s, guard_ns):
+            times, free = [], 0
+            for arrival in arrivals:
+                ready = max(arrival, free)
+                k = ready // slice_ns
+                while (k % 3 != s or max(ready, k * slice_ns) + wire + prop
+                       > (k + 1) * slice_ns - guard_ns):
+                    k += 1
+                free = max(ready, k * slice_ns) + wire
+                times.append(free + prop)
+            return times
+
         for guardband_us in (0, 10):
-            for offset in (-2_001, -2_000, -1_999, -1, 0, 1):
-                for last in (False, True):
+            # Around the end of the light window, and the start of the next slice.
+            guard_ns = guardband_us * 1_000
+            for offset in sorted({-2_001, -2_000, -1_999, -1, 0, 1,
+                                  guard_ns - 1, guard_ns, guard_ns + 1}):
+                for order in ({"first": True}, {}, {"last": True}):
                     with self.subTest(guardband_us=guardband_us, offset=offset,
-                                      last=last):
+                                      order=order):
                         rig = Rig(optical=True, guardband_us=guardband_us)
                         for s in range(3):
                             rig.route(dst=10 + s, send_slot=s)
@@ -38,13 +56,18 @@ class TorToOpticalSwitchTests(unittest.TestCase):
                                  for k in range(1, 7)]
                         for i, edge in enumerate(edges):
                             for s in range(3):
-                                rig.feed(edge + offset, dst=10 + s, last=last)
+                                rig.feed(edge + offset, dst=10 + s, **order)
                         rig.run_until(1_200_000)
-                        self.assertEqual(int(rig.ocs.GetDropCount()), 0)
-                        for s in range(3):
-                            self.assertEqual([p.dst for p in rig.circuit[s]],
-                                             [10 + s] * len(edges))
+                        drops, circuit = int(rig.ocs.GetDropCount()), rig.circuit
                         destroy()
+                        self.assertEqual(drops, 0)
+                        arrivals = [edge + offset for edge in edges]
+                        for s in range(3):
+                            self.assertEqual([p.dst for p in circuit[s]],
+                                             [10 + s] * len(edges))
+                            self.assertEqual(
+                                [p.ns for p in circuit[s]],
+                                expected_ns(arrivals, s, guardband_us * 1_000))
 
     def test_sweep_across_the_edge_in_1_ns_steps(self):
         """Slice 0 closes at 100 us. A packet needs wire time + 1 us."""

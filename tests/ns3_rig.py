@@ -14,6 +14,8 @@ _PROBE = r"""
 #include "ns3/core-module.h"
 #include "ns3/network-module.h"
 #include "ns3/openoptics-module.h"
+#include "ns3/point-to-point-module.h"
+#include "ns3/ppp-header.h"
 namespace oo_test {
 using namespace ns3;
 
@@ -50,6 +52,16 @@ inline void Relay(Ptr<NetDevice> d, Ptr<Packet> p) {
 inline void SendAt(Ptr<NetDevice> d, Ptr<Packet> p, int64_t ns, bool last) {
   if (last) Simulator::Schedule(NanoSeconds(ns - 1), &Relay, d, p);
   else Simulator::Schedule(NanoSeconds(ns), &DoSend, d, p);
+}
+// Receives the packet in this very event. The channel would schedule another
+// one, which always runs after an already scheduled slice start.
+inline void ReceiveAt(Ptr<NetDevice> d, Ptr<Packet> p, int64_t ns) {
+  PppHeader ppp;
+  ppp.SetProtocol(0x0021);  // IPv4
+  p->AddHeader(ppp);
+  Simulator::ScheduleWithContext(d->GetNode()->GetId(), NanoSeconds(ns),
+                                 &PointToPointNetDevice::Receive,
+                                 DynamicCast<PointToPointNetDevice>(d), p);
 }
 inline Ptr<Packet> FromBytes(const std::vector<uint8_t>& b) {
   return Create<Packet>(b.data(), b.size());
@@ -137,8 +149,8 @@ class Rig:
                 self._out.append(self._recorder(peer, True))
         # An extra uplink nothing is routed to: packets injected here reach the
         # ToR after 0 ns.
-        dev, self.feeder = self._link(node, self._node(), 10**15, 0)
-        tor.AddUplinkDevice(dev)
+        self._feeder_in, self.feeder = self._link(node, self._node(), 10**15, 0)
+        tor.AddUplinkDevice(self._feeder_in)
 
     def _build_optical(self, node, in_dev, slices, slice_us, guardband_us):
         ns = self.ns
@@ -180,11 +192,18 @@ class Rig:
         for a in range(self.slices) if arrival is None else [arrival]:
             self.tor.AddPerHopEntry(dst, a, 0, send_slot, port)
 
-    def feed(self, at_ns, dst, payload=111, last=False):
-        """Deliver a packet to the ToR at ``at_ns``; returns its unique id."""
+    def feed(self, at_ns, dst, payload=111, first=False, last=False):
+        """Deliver a packet to the ToR at ``at_ns``; returns its unique id.
+
+        ``first`` puts it ahead of everything else the ToR does at that time,
+        if called before the run; ``last`` puts it behind.
+        """
         pkt = self.ns.Create["ns3::Packet"](payload)
         pkt.AddHeader(self.ns.openoptics.OpenOpticsHeader(dst, 0))
-        self.t.SendAt(self.feeder, pkt, at_ns, last)
+        if first:
+            self.t.ReceiveAt(self._feeder_in, pkt, at_ns)
+        else:
+            self.t.SendAt(self.feeder, pkt, at_ns, last)
         return int(pkt.GetUid())
 
     def feed_raw(self, at_ns, data):

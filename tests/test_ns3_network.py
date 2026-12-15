@@ -285,11 +285,38 @@ class WarningTests(NetTest):
                         0, 1, num_packets=5, interval_s=0.001, start_s=0.001,
                         packet_size_bytes=size).install()[0]
                 self.assertEqual(len(messages(caught, "h0 -> h1")), 0 if fits else 1)
-                run(net)
+                report = run(net)
+                self.assertEqual("largest IP packet that fits is 1472 bytes" in report,
+                                 not fits)
                 self.assertEqual(flow.stats().rx_packets, 5 if fits else 0)
                 # Found behind the source-route header, so matched to the flow.
                 self.assertEqual(dict(flow.stats().switch_drops),
                                  {} if fits else {"TOO_BIG_FOR_SLICE": 5})
+
+    def test_limit_follows_the_routes_that_are_loaded(self):
+        """A longer source route that was replaced no longer counts."""
+        from openoptics import OpticalRouting
+        net, _ = self.build(time_slice_duration_us=18, guardband_us=5,
+                            simulation_stop_s=0.02, deploy=False)
+        topo = net.get_topo()
+        hoho = OpticalRouting.routing_hoho(topo, max_hop=2)
+        self.assertEqual(max(len(p.steps) for p in hoho), 2)
+        direct = OpticalRouting.routing_direct(topo)
+        # The last one overwrites every entry without clearing the table.
+        for paths, fresh, limit in ((hoho, True, 1460), (direct, True, 1472),
+                                    (hoho, True, 1460), (direct, False, 1472)):
+            net.deploy_routing(paths, routing_mode="Source", start_fresh=fresh)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                net.udp_traffic().flow(0, 1, num_packets=1, start_s=0.001,
+                                       packet_size_bytes=1472).install()
+            self.assertIn(f"largest that fits is {limit - 28}.",
+                          messages(caught, "h0 -> h1")[0])
+        self.assertIn("largest IP packet that fits is 1472 bytes", run(net))
+
+    def test_slow_link_that_fits_no_packet_warns(self):
+        _, caught = self.build(time_slice_duration_us=100, ocs_tor_link_bw_gbps=0.001)
+        self.assertEqual(len(messages(caught, "largest that can is 0 bytes")), 1)
 
     def test_static_topology_warns_about_any_guardband(self):
         for guardband_us, expect in ((0, 0), (1, 1)):
@@ -298,6 +325,20 @@ class WarningTests(NetTest):
                 net = make_net(round_robin(2), nb_node=2, guardband_us=guardband_us)
             self.assertEqual(len(messages(caught, "one time slice")), expect)
             net.stop_network()
+
+    def test_static_topology_is_not_limited_by_the_link_delay(self):
+        """Its circuits never change, so a 10 us link is fine with 10 us slices."""
+        for circuits, nb_node, expect in ((round_robin(2), 2, 0), (round_robin(4), 4, 1)):
+            with self.subTest(nb_node=nb_node):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    net = make_net(circuits, nb_node=nb_node, simulation_stop_s=0.02,
+                                   time_slice_duration_us=10, ocs_link_delay_us=10)
+                    flow = net.udp_traffic().flow(0, 1, num_packets=5, start_s=0.001,
+                                                  interval_s=0.001).install()[0]
+                run(net)
+                self.assertEqual(len(messages(caught, "no packets will cross")), expect)
+                self.assertEqual(flow.stats().rx_packets, 0 if expect else 5)
 
 
 @skip_if_no_ns3
@@ -327,6 +368,111 @@ class ConfigAndCleanupTests(NetTest):
         with self.assertRaisesRegex(ValueError, "two inputs"):
             net._backend.load_table("ocs", [entry])
         net.stop_network()
+
+    def test_redeploying_with_another_number_of_slices(self):
+        from openoptics import OpticalRouting
+        static = [(0, 0, 1, 0, 0)]
+        two_slices = [(0, -1, -1, 0, 0), (1, 0, 1, 0, 0)]
+        for first, second in ((static, two_slices), (two_slices, static)):
+            for mode in ("Per-hop", "Source"):
+                with self.subTest(first=first, mode=mode):
+                    net = make_net(first, nb_node=2, routing_mode=mode)
+                    net.deploy_topo(second, start_fresh=True)
+                    net.deploy_routing(OpticalRouting.routing_direct(net.get_topo()),
+                                       routing_mode=mode)
+                    flow = net.udp_traffic().flow(0, 1, num_packets=20, start_s=0.001,
+                                                  interval_s=0.0007).install()[0]
+                    run(net)
+                    self.assertEqual(net._backend.get_drop_reasons(), {})
+                    self.assertEqual(flow.stats().rx_packets, 20)
+
+    def test_redeploying_repeats_the_slice_warnings(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            net = make_net([(0, 0, 1, 0, 0)], nb_node=2, time_slice_duration_us=10)
+            self.assertEqual(messages(caught, "full-size"), [])
+            net.deploy_topo([(1, 0, 1, 0, 0)])
+        self.assertEqual(len(messages(caught, "full-size")), 1)
+        net.stop_network()
+
+        net = make_net([(1, 0, 1, 0, 0)], nb_node=2, guardband_us=1)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            net.deploy_topo([(0, 0, 1, 0, 0)], start_fresh=True)
+        self.assertEqual(len(messages(caught, "one time slice")), 1)
+        net.stop_network()
+
+    def test_redeploying_with_another_number_of_slices_removes_old_routes(self):
+        for mode in ("Per-hop", "Source"):
+            with self.subTest(mode=mode):
+                net = make_net([(0, 0, 1, 0, 0)], nb_node=2, routing_mode=mode)
+                net.deploy_topo([(1, 0, 1, 0, 0)])
+                flow = net.udp_traffic().flow(0, 1, num_packets=5, start_s=0.001,
+                                              interval_s=0.001).install()[0]
+                run(net)
+                self.assertEqual(dict(flow.stats().switch_drops), {"NO_ROUTE": 5})
+
+    def assertRedeployRefused(self, net, error, pattern):
+        """Every attempt fails, and the old network carries on as it was."""
+        for _ in range(2):
+            with self.assertRaisesRegex(error, pattern):
+                net.deploy_topo([(0, -1, -1, 0, 0), (1, 0, 1, 0, 0)],
+                                start_fresh=True)
+            self.assertEqual(net.nb_time_slices, 1)
+            self.assertEqual(list(net.get_topo()), [0])
+            self.assertTrue(net.get_topo(0).has_edge(0, 1))
+
+    def test_number_of_slices_cannot_change_during_a_run(self):
+        for pause_ns in (0, 5_000):     # 0: started, but no time has passed
+            with self.subTest(pause_ns=pause_ns):
+                net = make_net([(0, 0, 1, 0, 0)], nb_node=2)
+                flow = net.udp_traffic().flow(0, 1, num_packets=5, start_s=0.001,
+                                              interval_s=0.001).install()[0]
+                ns = net._backend._ns
+                ns.Simulator.Stop(ns.NanoSeconds(pause_ns))
+                ns.Simulator.Run()
+                try:
+                    self.assertRedeployRefused(net, RuntimeError, r"\(1 -> 2\)")
+                finally:
+                    run(net)
+                self.assertEqual(flow.stats().rx_packets, 5)
+
+    def test_redeploy_refused_by_a_warning_changes_nothing(self):
+        net = make_net([(0, 0, 1, 0, 0)], nb_node=2, time_slice_duration_us=10)
+        flow = net.udp_traffic().flow(0, 1, num_packets=5, start_s=0.001,
+                                      interval_s=0.001, packet_size_bytes=1400).install()[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            self.assertRedeployRefused(net, RuntimeWarning, "full-size")
+        self.assertIn("(1 slices)", run(net))
+        self.assertEqual(flow.stats().rx_packets, 5)
+
+    def test_an_empty_topology_is_refused_and_changes_nothing(self):
+        net = make_net([(0, 0, 1, 0, 0)], nb_node=2)
+        with self.assertRaisesRegex(Exception, "No time slices"):
+            net.deploy_topo([], start_fresh=True)
+        self.assertEqual(net.nb_time_slices, 1)
+        self.assertTrue(net.get_topo(0).has_edge(0, 1))
+        net.stop_network()
+
+    def test_first_deployment_can_be_retried_after_a_warning(self):
+        """ns-3 used to abort the process here: the addresses were taken."""
+        from openoptics import Toolbox
+        net = Toolbox.BaseNetwork(
+            name="t", backend="ns3", nb_node=2, use_webserver=False,
+            time_slice_duration_us=10, guardband_us=0, simulation_stop_s=0.02)
+        circuits = [(1, 0, 1, 0, 0)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with self.assertRaisesRegex(RuntimeWarning, "full-size"):
+                net.deploy_topo(circuits)
+        self.assertTrue(net.deploy_topo(circuits, start_fresh=True))
+        net.stop_network()
+
+    def test_redeploying_a_stopped_network_is_a_clear_error(self):
+        net = make_net([(0, 0, 1, 0, 0)], nb_node=2)
+        net.stop_network()
+        self.assertRedeployRefused(net, RuntimeError, "not running")
 
     def test_a_failed_run_does_not_break_the_next_one(self):
         from openoptics.backends.ns3.backend import Ns3Backend

@@ -234,11 +234,11 @@ The table lists the parameters most relevant to an ns-3 run.
 | `link_delay_us` | int | ns-3 | Shorthand default for both host/ocs link delays |
 | `host_link_delay_us` | int | ns-3 | Host↔ToR propagation delay; overrides `link_delay_us` |
 | `ocs_link_delay_us` | int | ns-3 | ToR↔OCS propagation delay; overrides `link_delay_us` |
-| `cq_buffer_bytes` | int | ns-3 | Packet memory of each ToR, shared by all slices, uplinks and the host port; default `64_000_000` (as on a Tofino 2). Each output port is guaranteed 4 KB of it |
+| `cq_buffer_bytes` | int | ns-3 | Packet memory of each ToR, shared by all slices, uplinks and the host port; default `64_000_000` (as on a Tofino 2). Each output port is guaranteed 4 KB of it, or less if the buffer is smaller than 8 KB per port |
 | `simulation_stop_s` | float | ns-3 | Simulated-seconds budget before `run()` returns |
 | `snapshot_interval_us` | int | ns-3 | Dashboard sampling cadence, at least 1; default is one sample per slice |
 | `verify_sr_cur_node` | bool | ns-3 | Opt-in P4-style `verify_desired_node` for source routing |
-| `admission_control` | bool | ns-3 | Per-hop routing only: when the slice a packet would use is already full, use the route of a later slice instead. If all are full, the packet waits for its normal slice |
+| `admission_control` | bool | ns-3 | Per-hop routing only: when a packet cannot leave in the slice its route gives, because that slice is already full or the packet arrived too late to finish sending in it, use the route of the next slice with room. If there is none, or the option is off (the default), the packet waits for its original slice in a later cycle |
 
 ---
 
@@ -423,7 +423,7 @@ The design is described in
 | Value | Meaning |
 |---|---|
 | `stats().undelivered_packets` | Sent but not received: dropped, or still queued when the run ended. The report's loss percentage uses this |
-| `stats().switch_drops` | Drops in the ToRs and the optical switch for this flow, by reason. Counts packets on the wire, so a fragmented IP packet can count more than once |
+| `stats().switch_drops` | Drops in the ToRs and the optical switch for this flow, by reason. Only the first fragment of a fragmented IP packet can be matched to its flow; the totals in the report count every fragment |
 | `stats().lost_packets` | FlowMonitor's own count, which only sees drops inside the hosts |
 
 ### 2.5 Upgrade path
@@ -475,7 +475,11 @@ Technique Notes:
   or `guardband_ms` and stores the canonical value in microseconds before
   calling the backend. When `guardband_us + ocs_link_delay_us >=
   time_slice_duration_us`, a `RuntimeWarning` is emitted and the
-  run has zero throughput: no packet fits in a slice.
+  run has zero throughput: no packet fits in a slice. A static topology with
+  no guardband is not limited by slices, so this does not apply to it.
+- **Redeploying.** The number of time slices can change until the simulation
+  starts; call `deploy_routing()` again afterwards. During a run it raises an
+  error.
 - **Static topologies.** With one time slice the circuits never change, so any
   guardband only wastes time. `BaseNetwork` warns about it; set
   `guardband_us=0` (the default is 25 ms).

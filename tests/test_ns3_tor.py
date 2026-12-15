@@ -251,6 +251,11 @@ class SendingTests(RigTest):
                     rig.run_until(stop)
                     self.assertBooksBalance(rig)
 
+                # Let every queue empty, so each packet has arrived or is in a
+                # drop count.
+                rig.run_until(40_000_000)
+                self.assertEqual(int(rig.tor.GetTotalQueueDepth()), 0)
+                self.assertEqual(int(rig.tor.GetTotalQueueBytes()), 0)
                 seen = [(s.uid, 0) for s in rig.host]
                 seen += [(s.uid, s.dst) for p in (0, 1) for s in rig.out[p]]
                 self.assertEqual(len(seen), len({u for u, _ in seen}), "duplicates")
@@ -258,13 +263,7 @@ class SendingTests(RigTest):
                     self.assertEqual(fed[uid], dst)
                 for p in (0, 1):
                     self.assertTrue(all(port[s.dst] == p for s in rig.out[p]))
-
-                # Let every queue empty: what is left must be in a drop count.
-                rig.run_until(40_000_000)
-                self.assertEqual(int(rig.tor.GetTotalQueueDepth()), 0)
-                self.assertEqual(int(rig.tor.GetTotalQueueBytes()), 0)
-                arrived = len(rig.host) + len(rig.out[0]) + len(rig.out[1])
-                self.assertEqual(arrived + int(rig.tor.GetDropCount()), len(fed))
+                self.assertEqual(len(seen) + int(rig.tor.GetDropCount()), len(fed))
                 self.assertEqual(rig.drops()["NO_ROUTE"],
                                  sum(1 for d in fed.values() if d == 7))
                 destroy()
@@ -312,6 +311,19 @@ class BufferingTests(RigTest):
         self.assertEqual(int(rig.tor.GetTotalQueueBytes()), PACKET_BYTES)
         rig.run_until(5_000 + PACKET_NS + 1)
         self.assertEqual(int(rig.tor.GetTotalQueueBytes()), 0)
+
+    def test_space_is_free_the_moment_the_last_bit_is_sent(self):
+        """Room for one packet; the second arrives as the first finishes."""
+        for last in (False, True):
+            with self.subTest(last=last):
+                rig = Rig(slices=1, buffer_bytes=200)
+                rig.route(dst=1, send_slot=0)
+                sent = [rig.feed(5_000, dst=1),
+                        rig.feed(5_000 + PACKET_NS, dst=1, last=last)]
+                rig.run_until(50_000)
+                self.assertEqual(rig.drops(), {})
+                self.assertEqual([s.uid for s in rig.out[0]], sent)
+                destroy()
 
     def test_full_uplink_queue_does_not_stop_the_host_port(self):
         rig = Rig(buffer_bytes=50_000)
@@ -442,6 +454,29 @@ class RoutingTests(RigTest):
         self.assertGreater(min(counts[0], counts[2]), 20)
 
     # -- admission control --
+
+    def test_late_packet_waits_or_is_rerouted(self):
+        """Slice 0 is dark from 90 us. A packet needs its wire time + 1 us, so
+        one arriving 1 ns after ``latest`` cannot finish in slice 0."""
+        latest = 90_000 - 1_000 - PACKET_NS
+        next_slice, next_cycle = 100_000, 300_000
+        own_route = [0, 1, 2]      # arrival slot -> send slot
+        for admission, routes, at, sent_at in (
+                (False, own_route, latest, latest),
+                (True, own_route, latest, latest),
+                (False, own_route, latest + 1, next_cycle),
+                (True, own_route, latest + 1, next_slice),
+                (True, [0], latest + 1, next_cycle),          # no other route
+                (True, [0, 0, 0], latest + 1, next_cycle)):   # same slot only
+            with self.subTest(admission=admission, routes=routes, at=at):
+                rig = Rig(guardband_us=10, admission=admission)
+                for arrival, slot in enumerate(routes):
+                    rig.route(dst=1, send_slot=slot, arrival=arrival)
+                rig.feed(at, dst=1)
+                rig.run_until(600_000)
+                self.assertEqual([s.ns for s in rig.out[0]],
+                                 [sent_at + PACKET_NS + 1_000])
+                destroy()
 
     def test_admission_moves_overflow_to_a_later_slice(self):
         rig = Rig(admission=True, uplinks=2)

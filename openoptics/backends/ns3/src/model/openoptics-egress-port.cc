@@ -142,6 +142,8 @@ EgressPort::OnPhyTxEnd(Ptr<const Packet> packet)
                   "EgressPort: something else is sending on this device");
     NS_ASSERT_MSG(Simulator::Now() >= m_busyUntil,
                   "EgressPort: the device finished earlier than WireTime() says");
+    // The last bit is out, so the space is free for a packet arriving now.
+    m_buffer->Release(m_bufferPort, m_sendingBytes);
     // The device is still inside TransmitComplete() here and would lose a
     // packet sent from this call, so finish in a fresh event.
     m_finishEvent = Simulator::ScheduleNow(&EgressPort::FinishSend, this);
@@ -152,7 +154,6 @@ EgressPort::FinishSend()
 {
     m_busy = false;
     m_sending = nullptr;
-    m_buffer->Release(m_bufferPort, m_sendingBytes);
     TrySend();
 }
 

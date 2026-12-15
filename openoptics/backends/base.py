@@ -40,6 +40,25 @@ def warn_if_overhead_exhausts_slice(
         )
 
 
+def warn_if_static_with_guardband(
+    *,
+    nb_time_slices: int,
+    guardband_us: int,
+    slice_duration_us: int,
+    stacklevel: int = 3,
+) -> None:
+    """Warn if a guardband stops traffic although the circuits never change."""
+    if nb_time_slices == 1 and guardband_us > 0:
+        warnings.warn(
+            f"This topology has one time slice, so its circuits never change, "
+            f"but guardband_us is {guardband_us}: no traffic can be sent "
+            f"for that long in every {slice_duration_us} us. Set "
+            f"guardband_us=0 for a static topology.",
+            RuntimeWarning,
+            stacklevel=stacklevel,
+        )
+
+
 @dataclass
 class TableEntry:
     """A single P4 table entry, expressed in backend-agnostic terms.
@@ -116,6 +135,15 @@ class BackendBase(ABC):
         Only called by :meth:`BaseNetwork.start` when ``supports_cli`` is
         False.  Default implementation is a no-op so non-simulator backends
         don't need to override it.
+        """
+
+    def set_nb_time_slices(self, nb_time_slices: int) -> None:
+        """The topology was redeployed with a different number of time slices.
+
+        Called by :meth:`BaseNetwork.deploy_topo` before it loads the new
+        schedule. If the number cannot change, raise and leave the switches as
+        they were. Default: no-op, the switches keep the number they were set up
+        with. The ns-3 backend overrides this.
         """
 
     def setup_dashboard(self, service) -> None:

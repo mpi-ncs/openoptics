@@ -6,6 +6,8 @@
 # Tests for M4 dashboard integration: Ns3MetricSink + Ns3Backend wiring
 # + end-to-end SQLite population during a simulation run.
 
+import http.client
+import json
 import os
 import sqlite3
 import sys
@@ -182,6 +184,14 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
             self.assertIsInstance(net.dashboard, DashboardService)
             self.assertTrue(backend._dashboard_attached)
             self.assertIsNotNone(backend._sink)
+            # Those objects exist even when the server could not start, and
+            # another dashboard could be the one that answers.
+            self.assertTrue(net.dashboard._server.started)
+            page = http.client.HTTPConnection("localhost", _PORT_BASE + 1, timeout=10)
+            self.addCleanup(page.close)
+            page.request("GET", "/api/epochs")
+            names = [e["display_name"] for e in json.load(page.getresponse())]
+            self.assertEqual(names, [net.dashboard.epoch.display_name])
             net.stop_network()
 
     def test_snapshot_events_reach_sqlite(self):

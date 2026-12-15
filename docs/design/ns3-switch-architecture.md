@@ -124,7 +124,8 @@ TrySend():
         busy = false; buffer.Release(size); count one SEND_FAILED
 
 OnTxEnd():                      # the device's own PhyTxEnd trace
-    busy = false; buffer.Release(size); TrySend()
+    buffer.Release(size)
+    in a new event at the same time:  busy = false; TrySend()
 ```
 
 - **Triggers:** slice start, enqueue, transmission end. All call `TrySend()`,
@@ -155,7 +156,8 @@ docs must tell TCP users to consider a smaller value.
 
 Each output port has a guaranteed 4 KB, taken from the total. Without it, one blocked uplink could fill
 the buffer and stop packets for the ToR's own host, including TCP ACKs, while the
-host port sits idle.
+host port sits idle. If the buffer is smaller than 8 KB per port, half of it is
+split evenly between the ports as their guarantee.
 
 ### 4.4 Forwarder
 
@@ -164,11 +166,17 @@ a drop reason. It has no side effects beyond the random choice for VLB, so every
 routing case can be tested as input and output. It checks the hop count against
 the packet size before reading the source-route header.
 
-**Missed hops.** HoHo and k-shortest-path may plan two hops in one slice. A packet
-that arrives too late for its second hop is looked up again under the next slice.
-With per-hop routing, some schedules can then send it back and forth. That is a
-property of the routing, so the switch follows the tables and sets no hop limit.
-The docs mention it and point to source routing.
+**Late packets.** HoHo and k-shortest-path may plan two hops in one slice, and the
+second can be missed. A packet that arrives when nothing can be sent in the slice
+any more is routed by the next slice's entry (4.1). One that arrives a little
+earlier, but too late for its own last bit, keeps the current slice's entry. By
+default it then waits a full cycle for that slice; with admission control on, it
+takes the entry of the next slice with room. Source-routed packets always wait for
+their planned slice.
+
+With per-hop routing, some schedules can send a late packet back and forth. That
+is a property of the routing, so the switch follows the tables and sets no hop
+limit. The docs mention it and point to source routing.
 
 **Missing entries.** Some algorithms leave out slices. If there is no entry for
 the arrival slice, the forwarder tries the following slices in order, meaning
@@ -176,10 +184,11 @@ the arrival slice, the forwarder tries the following slices in order, meaning
 
 **Random VLB** picks only among uplinks that have a circuit in the chosen slice.
 
-**Admission control** (`admission_control=True`) stays optional: walk the later
-arrival slices and take the first whose queue can drain in one opening. If none
-can, today's code drops the packet. New behaviour: use the original entry and
-hold it, so a full buffer is the only capacity drop.
+**Admission control** (`admission_control=True`) stays optional. It applies to a
+packet that cannot leave in its slice, whether the slice is full or it came too
+late: walk the later arrival slices and take the first whose queue can drain in
+one opening. If none can, use the original entry and hold the packet, so a full
+buffer is the only capacity drop.
 
 ### 4.5 OpticalSwitch
 
@@ -208,7 +217,8 @@ An optical switch has no buffer and does not re-send packets.
   - `lost_packets` keeps its FlowMonitor meaning. Its 10 s timeout is raised past
     the end of the run, so a packet held for many cycles is not called lost.
   - New `undelivered_packets = tx - rx`. The report's loss percentage uses this.
-  - New switch drops per flow, by reason, in frames.
+  - New switch drops per flow, by reason, in frames. Later fragments carry no
+    port numbers, so only the first fragment is matched to its flow.
 - Snapshots keep their current fields and cadence. The interval must be at least
   1 us.
 - `DoDispose()` cancels events and disconnects callbacks. `BaseNetwork.start()`
@@ -240,7 +250,9 @@ that must turn the test red.
 | Backlog of 3 slices: all arrive, in order, over 3+ cycles | Dropping leftovers |
 | Random traffic over many seeds, each packet with its own ID: every ID is found exactly once, at its receiver, in a drop record or in a queue | Ignoring one `Send()` result |
 | Packet 1 ns either side of each slice edge, both event orders: it takes the circuit of the slice it was queued for | Checking "fits some slice" |
-| Packet late for its second hop: per-hop uses the next slice's entry, source routing waits for the planned slice | Swapping the two rules |
+| Packet 1 ns too late for its slice: waits a cycle by default, takes the next slice's route with admission control, waits if there is no other route | Ignoring the packet's own transmission time |
+| Source-routed packet late for its second hop: waits for the planned slice | Routing it again |
+| Topology redeployed with another number of slices before the run: everything arrives; during the run: an error | Not telling the switches |
 | One uplink blocked and the buffer full: the host still receives its packets | Removing the guaranteed share |
 | A failed send followed by a good one: one drop, then delivered | Leaving `busy` set |
 | TCP transfer through a congested uplink: the exact number of bytes reaches the application | Dropping one direction |
