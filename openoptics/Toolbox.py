@@ -223,6 +223,16 @@ class BaseNetwork:
 
     def create_nodes(self):
         """Create nodes via the configured backend."""
+        if (self.arch_mode == "TO" and self.nb_time_slices == 1
+                and self.guardband_us > 0):
+            warnings.warn(
+                f"This topology has one time slice, so its circuits never change, "
+                f"but guardband_us is {self.guardband_us}: no traffic can be sent "
+                f"for that long in every {self.time_slice_duration_us} us. Set "
+                f"guardband_us=0 for a static topology.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
         self._backend.setup(
             nb_node=self.nb_node,
             nb_host_per_tor=self.nb_host_per_tor,
@@ -330,12 +340,16 @@ class BaseNetwork:
         interactive CLI and drive the backend's own ``run()`` instead; this
         path is taken by the ns-3 backend.
         """
-        self.start_monitor()
-        if getattr(self._backend, "supports_cli", True):
-            self.start_cli()
-        else:
-            self._backend.run()
-        self.stop_network()
+        try:
+            self.start_monitor()
+            if getattr(self._backend, "supports_cli", True):
+                self.start_cli()
+            else:
+                self._backend.run()
+        finally:
+            # Also on errors: ns-3 keeps process-wide state, and a dashboard
+            # left running would hold its port.
+            self.stop_network()
 
     def start_traffic_aware(
         self, topo_func=None, routing_func=None, routing_mode=None, update_interval=1

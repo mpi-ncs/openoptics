@@ -11,6 +11,11 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+
+# The dashboard only writes PNGs. Without this, matplotlib contacts $DISPLAY
+# and waits forever if that is a dead SSH forward.
+os.environ.setdefault("MPLBACKEND", "Agg")
+
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,7 +63,7 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
             for expected in ("ocs_forward", "tor_forwarded",
                              "tor_delivered", "queue_peak",
                              "queue_bytes", "queue_peak_bytes",
-                             "tor_overflow_drops"):
+                             "tor_held"):
                 self.assertIn(expected, metas, f"missing {expected}")
         finally:
             repo.close()
@@ -94,8 +99,8 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
             sink = Ns3MetricSink()
             sink.bind(repo, EventBroker(queue_size=4), epoch.id)
             # Snapshot for tor 2: fwd=10, delivered=7, drops=1, depth=5,
-            # peak=3, bytes=5000, peak_bytes=6000, cq_drops=0,
-            # ingress_host=20, ingress_uplink=17, overflow_drops=4.
+            # peak=3, bytes=5000, peak_bytes=6000, buffer_full_drops=0,
+            # ingress_host=20, ingress_uplink=17, held=4.
             sink.on_tor_snapshot(
                 2_000_000, 2, 10, 7, 1, 5, 3, 5000, 6000, 0, 20, 17, 4,
             )
@@ -113,7 +118,7 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
                     ("queue_peak",         "tor2", 3.0, 2000),
                     ("tor_delivered",      "tor2", 7.0, 2000),
                     ("tor_forwarded",      "tor2", 10.0, 2000),
-                    ("tor_overflow_drops", "tor2", 4.0, 2000),
+                    ("tor_held",           "tor2", 4.0, 2000),
                 },
             )
         finally:
@@ -218,23 +223,27 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
                 self.assertIn(mt, types_present,
                               f"expected {mt} in SQLite, got {types_present}")
 
-            # Every ToR + OCS must have at least one row for its primary
-            # counters. (With 4 ToRs + 1 OCS + 5 metric types, we get at
-            # minimum 4*3 + 2 = 14 distinct (metric_type, device) pairs.)
-            pairs = {
-                (row[0], row[1])
-                for row in conn.execute(
-                    "SELECT DISTINCT metric_type, device FROM metric_samples"
-                )
-            }
-            self.assertGreaterEqual(len(pairs), 14)
+            # Exactly these series: one per metric for each switch.
+            tor_metrics = ("drop_count", "queue_depth", "queue_peak",
+                           "queue_bytes", "queue_peak_bytes", "tor_forwarded",
+                           "tor_delivered", "tor_held")
+            pairs = set(conn.execute(
+                "SELECT DISTINCT metric_type, device FROM metric_samples"))
+            self.assertEqual(
+                pairs,
+                {(m, f"tor{t}") for m in tor_metrics for t in range(4)}
+                | {("ocs_forward", "ocs"), ("drop_count", "ocs")},
+            )
 
-            # Final tor_forwarded value for tor0 should match the counter.
-            (max_fwd,) = conn.execute(
-                "SELECT MAX(value) FROM metric_samples "
-                "WHERE metric_type = 'tor_forwarded' AND device = 'tor0'"
-            ).fetchone()
-            self.assertEqual(int(max_fwd), backend._tor_apps[0].GetForwardedCount())
+            # The last sample of each counter is the final count: 10 requests
+            # from host 0 and 10 replies from host 1.
+            for metric in ("tor_forwarded", "tor_delivered"):
+                last = dict(conn.execute(
+                    "SELECT device, value FROM metric_samples WHERE id IN "
+                    "(SELECT MAX(id) FROM metric_samples "
+                    " WHERE metric_type = ? GROUP BY device)", (metric,)))
+                self.assertEqual(
+                    last, {"tor0": 10, "tor1": 10, "tor2": 0, "tor3": 0}, metric)
 
     def test_snapshot_cadence_matches_slice_duration(self):
         """One snapshot per slice (default) → ≥ N_slices distinct timesteps."""
@@ -255,15 +264,11 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
                 net.start()
 
             conn = sqlite3.connect(net.dashboard.config.db_path)
-            (n_ts,) = conn.execute(
-                "SELECT COUNT(DISTINCT timestep) FROM metric_samples "
-                "WHERE metric_type = 'ocs_forward' AND device = 'ocs'"
-            ).fetchone()
-            # Allow tiny slop: sim stops just short of exactly N_slices.
-            expected_min = int(sim_s * 1_000_000 / slice_us) - 1
-            self.assertGreaterEqual(
-                n_ts, expected_min,
-                f"expected ≥ {expected_min} ocs snapshots, got {n_ts}",
+            self.assertEqual(
+                [t for (t,) in conn.execute(
+                    "SELECT timestep FROM metric_samples "
+                    "WHERE metric_type = 'ocs_forward' ORDER BY id")],
+                list(range(0, 300, 10)),
             )
 
     def test_snapshot_interval_override(self):
@@ -289,12 +294,12 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
             self.assertEqual(backend._snapshot_interval_us, sample_us)
 
             conn = sqlite3.connect(net.dashboard.config.db_path)
-            (n_ts,) = conn.execute(
-                "SELECT COUNT(DISTINCT timestep) FROM metric_samples "
-                "WHERE device = 'ocs'"
-            ).fetchone()
-            # 100ms / 3ms ≈ 33 ticks; allow slop.
-            self.assertGreaterEqual(n_ts, 25)
+            self.assertEqual(
+                [t for (t,) in conn.execute(
+                    "SELECT timestep FROM metric_samples "
+                    "WHERE metric_type = 'ocs_forward' ORDER BY id")],
+                list(range(0, 100, 3)),
+            )
 
     def test_phase_shifted_workload_records_queue_depth(self):
         """Sub-slice snapshots catch packets waiting for a future slice."""
@@ -332,8 +337,7 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
             ).fetchone()
             self.assertGreaterEqual(max_depth, 5.0)
             self.assertGreaterEqual(max_peak, 5.0)
-            self.assertEqual(backend._tor_apps[0].GetDropCount(), 0)
-            self.assertEqual(backend._tor_apps[0].GetSliceOverflowDrops(), 0)
+            self.assertEqual(backend._tor_switches[0].GetDropCount(), 0)
 
     def test_source_routed_workload_records_queue_depth(self):
         """Source-routed direct traffic exposes the same queued slice wait."""
@@ -371,9 +375,8 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
             ).fetchone()
             self.assertGreaterEqual(max_depth, 5.0)
             self.assertGreaterEqual(max_peak, 5.0)
-            self.assertEqual(backend._tor_apps[0].GetDropCount(), 0)
-            self.assertEqual(backend._tor_apps[0].GetSliceOverflowDrops(), 0)
-            self.assertEqual(backend._tor_apps[0].GetPerHopEntryCount(), 0)
+            self.assertEqual(backend._tor_switches[0].GetDropCount(), 0)
+            self.assertEqual(backend._tor_switches[0].GetPerHopEntryCount(), 0)
 
     def test_tcp_bulk_workload_records_queue_depth(self):
         """TCP bulk traffic also produces visible queued slice occupancy."""
@@ -413,9 +416,8 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
             ).fetchone()
             self.assertGreaterEqual(max_depth, 20.0)
             self.assertGreaterEqual(max_peak, 20.0)
-            self.assertGreater(backend._tor_apps[0].GetForwardedCount(), 0)
-            self.assertEqual(backend._tor_apps[0].GetDropCount(), 0)
-            self.assertEqual(backend._tor_apps[0].GetSliceOverflowDrops(), 0)
+            self.assertGreater(backend._tor_switches[0].GetForwardedCount(), 0)
+            self.assertEqual(backend._tor_switches[0].GetDropCount(), 0)
 
     def test_no_dashboard_when_use_webserver_false(self):
         """ns-3 backend with use_webserver=False: no sink, no pause, M1 behaviour."""

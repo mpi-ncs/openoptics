@@ -3,7 +3,7 @@
 #
 # License: Creative Commons NC BY SA 4.0
 #
-# OCS behaviour tests.  Exercise openoptics::OcsApp through its Python
+# OCS behaviour tests.  Exercise openoptics::OpticalSwitch through its Python
 # bindings in isolation (no ToR, no host), plus a workflow-level case that
 # pushes the real `gen_ocs_commands` output into the backend and checks the
 # resulting C++ state.
@@ -20,26 +20,25 @@ from tests.ns3_helpers import skip_if_no_ns3, ns3_available
 
 
 @skip_if_no_ns3
-class OcsAppUnitTests(unittest.TestCase):
-    """Hand-crafted schedules exercised directly against OcsApp."""
+class OpticalSwitchUnitTests(unittest.TestCase):
+    """Hand-crafted schedules exercised directly against OpticalSwitch."""
 
     def _make_ocs(self, nb_ports=4, nb_slices=3, slice_us=10_000):
         """Build an OCS node with `nb_ports` P2P uplinks.
 
         Returns:
-          (ns module, OcsApp, list of peer NetDevices).
+          (ns module, OpticalSwitch, list of peer NetDevices).
 
         Injecting into port i is `peers[i].Send(pkt, broadcast, 0x0800)` —
         the channel delivers the packet to the OCS-side NetDevice, whose
-        promiscuous protocol handler fires OcsApp::ReceiveFromPort.
+        promiscuous protocol handler fires OpticalSwitch::Receive.
         """
         from ns import ns
         node = ns.CreateObject["ns3::Node"]()
-        ocs = ns.CreateObject["ns3::openoptics::OcsApp"]()
-        node.AddApplication(ocs)
+        ocs = ns.CreateObject["ns3::openoptics::OpticalSwitch"]()
+        node.AggregateObject(ocs)
         ocs.SetSliceDurationUs(slice_us)
         ocs.SetNumSlices(nb_slices)
-        ocs.SetStartTime(ns.Seconds(0.0))
 
         p2p = ns.PointToPointHelper()
         p2p.SetDeviceAttribute("DataRate", ns.StringValue("1Gbps"))
@@ -218,41 +217,20 @@ class OcsGuardbandBaseNetworkTests(unittest.TestCase):
             ).install()
             net.start()
 
-        # Every packet should be dropped somewhere — either by the ToR
-        # byte-budget admission (effective active = 0) or by the OCS
-        # dark window — but zero packets should cross end-to-end.
+        # Zero packets should cross end-to-end.
         delivered = sum(
-            int(backend._tor_apps[t].GetDeliveredToHostCount())
-            for t in backend._tor_apps
+            int(backend._tor_switches[t].GetDeliveredToHostCount())
+            for t in backend._tor_switches
         )
         self.assertEqual(delivered, 0)
-        self.assertEqual(int(backend._ocs_app.GetForwardCount()), 0)
+        self.assertEqual(int(backend._optical_switch.GetForwardCount()), 0)
 
-        # Proof that the zero delivery is from enforced rejection, not
-        # absence of traffic: the source ToR ingested packets but none
-        # made it to a destination ToR's host. Packets that can't pass
-        # admission (effective active = 0 means CanFinishInActiveWindow
-        # always rejects) either drop with overflow or stay queued in
-        # the calendar queue across cycles — both prove enforcement.
-        ingress_total = sum(
-            int(backend._tor_apps[t].GetIngressFromHostCount())
-            for t in backend._tor_apps
+        # Every packet reached tor0 and was dropped there, with the reason.
+        self.assertEqual(
+            int(backend._tor_switches[0].GetIngressFromHostCount()), num_packets
         )
-        self.assertGreater(
-            ingress_total, 0,
-            "expected at least one packet to enter the system",
-        )
-        held_or_dropped = (
-            sum(int(backend._tor_apps[t].GetSliceOverflowDrops())
-                for t in backend._tor_apps)
-            + sum(int(backend._tor_apps[t].GetTotalQueueDepth())
-                  for t in backend._tor_apps)
-            + int(backend._ocs_app.GetDropCount())
-        )
-        self.assertGreater(
-            held_or_dropped, 0,
-            "expected enforced rejection (overflow drop, OCS dark drop, "
-            "or packets stuck in CQ across cycles)",
+        self.assertEqual(
+            backend.get_drop_reasons(), {"TOO_BIG_FOR_SLICE": num_packets}
         )
 
 
@@ -292,12 +270,12 @@ class OcsGeneratedScheduleTests(unittest.TestCase):
             net.deploy_topo(circuits)
 
         self.assertEqual(
-            backend._ocs_app.GetScheduleEntryCount(), len(non_default)
+            backend._optical_switch.GetScheduleEntryCount(), len(non_default)
         )
         # Spot-check: pick one entry and verify the C++ LUT returns the
         # same egress port.
         sample = non_default[0]
-        got = backend._ocs_app.LookupSchedule(
+        got = backend._optical_switch.LookupSchedule(
             int(sample.match_keys["ingress_port"]),
             int(sample.match_keys["slice_id"]),
         )
@@ -323,7 +301,7 @@ class OcsGeneratedScheduleTests(unittest.TestCase):
                 net.deploy_topo(OpticalTopo.round_robin(nb_node=nb_node))
             )
 
-        self.assertTrue(backend._ocs_app.GetScheduleEntryCount() > 0)
+        self.assertTrue(backend._optical_switch.GetScheduleEntryCount() > 0)
         # IP-to-tor populated during setup()
         self.assertEqual(
             backend.get_ip_to_tor(),

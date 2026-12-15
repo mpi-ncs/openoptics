@@ -1,0 +1,259 @@
+// Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
+// Developed at the Max Planck Institute for Informatics, Network and Cloud Systems Group
+//
+// Author: Yiming Lei (ylei@mpi-inf.mpg.de)
+//
+// License: Creative Commons NC BY SA 4.0
+// https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
+
+#include "openoptics-forwarder.h"
+
+#include <algorithm>
+#include <sstream>
+
+namespace ns3
+{
+namespace openoptics
+{
+
+namespace
+{
+constexpr uint32_t kWildcard = 255;
+
+Decision
+Drop(DropReason reason)
+{
+    Decision d;
+    d.reason = reason;
+    return d;
+}
+
+Decision
+ToHost(Ptr<Packet> packet)
+{
+    Decision d;
+    d.action = Decision::TO_HOST;
+    d.packet = packet;
+    return d;
+}
+
+Decision
+ToUplink(uint32_t port, uint32_t slot)
+{
+    Decision d;
+    d.action = Decision::TO_UPLINK;
+    d.port = port;
+    d.slot = slot;
+    return d;
+}
+} // namespace
+
+Decision
+Forwarder::FromHost(Ptr<const Packet> ip_packet, uint32_t slot)
+{
+    uint8_t ip[20];
+    if (ip_packet->CopyData(ip, sizeof(ip)) < sizeof(ip))
+    {
+        return Drop(DropReason::BAD_HEADER);
+    }
+    std::ostringstream dotted;
+    dotted << +ip[16] << '.' << +ip[17] << '.' << +ip[18] << '.' << +ip[19];
+    auto dstIt = ipToDst.find(dotted.str());
+    if (dstIt == ipToDst.end())
+    {
+        return Drop(DropReason::UNKNOWN_DESTINATION);
+    }
+    const uint32_t dst = dstIt->second;
+    Ptr<Packet> packet = ip_packet->Copy();
+    if (dst == m_torId && arriveAtDst.count(dst))
+    {
+        return ToHost(packet);
+    }
+
+    // Source routes take priority over per-hop entries for the same slot.
+    for (uint32_t wait = 0; wait < m_numSlots; ++wait)
+    {
+        const uint32_t s = (slot + wait) % m_numSlots;
+        auto srIt = sourceRoutes.find(Key(dst, s));
+        if (srIt == sourceRoutes.end())
+        {
+            if (perHop.count(Key(dst, s)))
+            {
+                break;
+            }
+            continue;
+        }
+        const std::vector<Hop>& hops = srIt->second;
+        if (hops.empty())
+        {
+            return Drop(DropReason::BAD_ROUTE);
+        }
+        Decision d = ResolveHop(hops[0], s);
+        if (d.action != Decision::TO_UPLINK)
+        {
+            return d;
+        }
+        OpenOpticsSourceRouteHeader sr(hops);
+        sr.SetCurrentIdx(1); // the next ToR starts at hops[1]
+        packet->AddHeader(sr);
+        OpenOpticsHeader oo(dst, s);
+        oo.SetMode(OpenOpticsHeader::kSourceRouted);
+        packet->AddHeader(oo);
+        d.packet = packet;
+        return d;
+    }
+    return PerHop(packet, dst, slot);
+}
+
+Decision
+Forwarder::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
+{
+    // Check sizes against the bytes present before removing any header.
+    uint8_t head[14] = {0};
+    const uint32_t n = tunnelled->CopyData(head, sizeof(head));
+    OpenOpticsHeader oo;
+    const uint32_t oo_size = oo.GetSerializedSize();
+    if (n < oo_size)
+    {
+        return Drop(DropReason::BAD_HEADER);
+    }
+    if (head[0] == OpenOpticsHeader::kSourceRouted)
+    {
+        const uint32_t hops = head[oo_size];
+        if (n < sizeof(head) || hops > OpenOpticsSourceRouteHeader::kMaxHops ||
+            tunnelled->GetSize() < oo_size + 2 + hops * 12)
+        {
+            return Drop(DropReason::BAD_HEADER);
+        }
+    }
+
+    Ptr<Packet> packet = tunnelled->Copy();
+    packet->RemoveHeader(oo);
+    const uint32_t dst = oo.GetDstNode();
+
+    if (oo.GetMode() != OpenOpticsHeader::kSourceRouted)
+    {
+        return arriveAtDst.count(dst) ? ToHost(packet) : PerHop(packet, dst, slot);
+    }
+
+    OpenOpticsSourceRouteHeader sr;
+    packet->RemoveHeader(sr);
+    if (sr.GetCurrentIdx() >= sr.GetHopCount())
+    {
+        return arriveAtDst.count(dst) ? ToHost(packet) : Drop(DropReason::NOT_LOCAL);
+    }
+    Decision d = ResolveHop(sr.GetHopAt(sr.GetCurrentIdx()), slot);
+    if (d.action != Decision::TO_UPLINK)
+    {
+        return d;
+    }
+    sr.IncrementCurrentIdx();
+    packet->AddHeader(sr);
+    OpenOpticsHeader fresh(dst, slot);
+    fresh.SetMode(OpenOpticsHeader::kSourceRouted);
+    packet->AddHeader(fresh);
+    d.packet = packet;
+    return d;
+}
+
+Decision
+Forwarder::PerHop(Ptr<Packet> ip_packet, uint32_t dst, uint32_t slot)
+{
+    const Route* chosen = nullptr;
+    uint32_t chosen_slot = slot;
+    const uint32_t bytes = ip_packet->GetSize() + OpenOpticsHeader().GetSerializedSize();
+    for (uint32_t wait = 0; wait < m_numSlots; ++wait)
+    {
+        const uint32_t s = (slot + wait) % m_numSlots;
+        auto it = perHop.find(Key(dst, s));
+        if (it == perHop.end())
+        {
+            continue;
+        }
+        const Route& r = it->second;
+        if (r.port == kWildcard || r.slot == kWildcard)
+        {
+            // Wildcards only mean something in source routes.
+            return Drop(DropReason::BAD_ROUTE);
+        }
+        const bool has_room = !m_hasRoom || m_hasRoom(r.port, r.slot, bytes);
+        if (!chosen || has_room)
+        {
+            chosen = &r;
+            chosen_slot = s;
+        }
+        if (has_room)
+        {
+            break;
+        }
+    }
+    if (!chosen)
+    {
+        return Drop(DropReason::NO_ROUTE);
+    }
+    Decision d = ToUplink(chosen->port, chosen->slot);
+    ip_packet->AddHeader(OpenOpticsHeader(dst, chosen_slot));
+    d.packet = ip_packet;
+    return d;
+}
+
+// Three kinds of hop:
+//   (slot, port)         send there
+//   (wildcard, node)     next direct circuit to that node
+//   (wildcard, wildcard) a random uplink (VLB)
+Decision
+Forwarder::ResolveHop(const Hop& hop, uint32_t slot)
+{
+    if (m_verifyCurNode && hop.cur_node != kWildcard && hop.cur_node != m_torId)
+    {
+        return Drop(DropReason::WRONG_NODE);
+    }
+    if (hop.send_ts != kWildcard)
+    {
+        return hop.send_port_or_node == kWildcard ? Drop(DropReason::BAD_ROUTE)
+                                                  : ToUplink(hop.send_port_or_node, hop.send_ts);
+    }
+    for (uint32_t wait = 0; wait < m_numSlots; ++wait)
+    {
+        const uint32_t s = (slot + wait) % m_numSlots;
+        if (hop.send_port_or_node != kWildcard)
+        {
+            auto it = directToNode.find(Key(hop.send_port_or_node, s));
+            if (it != directToNode.end())
+            {
+                return ToUplink(it->second.port, it->second.slot);
+            }
+            continue;
+        }
+        const std::vector<uint32_t> lit = LitUplinks(s);
+        if (!lit.empty())
+        {
+            if (!m_rng)
+            {
+                m_rng = CreateObject<UniformRandomVariable>();
+            }
+            return ToUplink(lit[m_rng->GetInteger(0, lit.size() - 1)], s);
+        }
+    }
+    return Drop(DropReason::NO_ROUTE);
+}
+
+std::vector<uint32_t>
+Forwarder::LitUplinks(uint32_t slot) const
+{
+    std::vector<uint32_t> lit;
+    for (const auto& [key, r] : directToNode)
+    {
+        if (static_cast<uint32_t>(key) == slot && r.slot == slot && r.port < m_numUplinks)
+        {
+            lit.push_back(r.port);
+        }
+    }
+    // Map order is unspecified; sort so a seed always gives the same run.
+    std::sort(lit.begin(), lit.end());
+    lit.erase(std::unique(lit.begin(), lit.end()), lit.end());
+    return lit;
+}
+
+} // namespace openoptics
+} // namespace ns3

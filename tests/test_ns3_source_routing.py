@@ -72,7 +72,7 @@ class SourceRouteHeaderUnitTests(unittest.TestCase):
 @skip_if_no_ns3
 class SourceRoutingDispatchTests(unittest.TestCase):
     """Table-entry dispatch: ensure Ns3Backend forwards SR + cal entries
-    to the C++ TorApp instead of raising NotImplementedError (as M1 did)."""
+    to the C++ TorSwitch instead of raising NotImplementedError (as M1 did)."""
 
     def setUp(self):
         os.environ["OPENOPTICS_NS3_NO_PAUSE"] = "1"
@@ -101,7 +101,7 @@ class SourceRoutingDispatchTests(unittest.TestCase):
             net.deploy_routing(paths, routing_mode="Source")
 
         for tor_id in range(nb_node):
-            app = backend._tor_apps[tor_id]
+            app = backend._tor_switches[tor_id]
             # Every ToR has per-destination × per-slice source-routing
             # entries (3 other ToRs × 3 arrival slices = 9).
             self.assertEqual(
@@ -136,7 +136,7 @@ class SourceRoutingDispatchTests(unittest.TestCase):
             )
 
         for tor_id in range(nb_node):
-            app = backend._tor_apps[tor_id]
+            app = backend._tor_switches[tor_id]
             self.assertEqual(app.GetCalPortSliceToNodeEntryCount(), 9)
 
     def test_admission_control_with_source_routing_warns(self):
@@ -247,18 +247,18 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             routing_fn=lambda net: OpticalRouting.routing_direct(net.get_topo()),
             src=0, dst=1, num_packets=5,
         )
-        self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 5)
-        self.assertEqual(backend._tor_apps[1].GetDeliveredToHostCount(), 5)
+        self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 5)
+        self.assertEqual(backend._tor_switches[1].GetDeliveredToHostCount(), 5)
         # Echo reply also went through.
-        self.assertEqual(backend._tor_apps[0].GetDeliveredToHostCount(), 5)
+        self.assertEqual(backend._tor_switches[0].GetDeliveredToHostCount(), 5)
         # No drops.
-        self.assertEqual(backend._ocs_app.GetDropCount(), 0)
+        self.assertEqual(backend._optical_switch.GetDropCount(), 0)
         for tor_id in range(4):
-            self.assertEqual(backend._tor_apps[tor_id].GetDropCount(), 0)
+            self.assertEqual(backend._tor_switches[tor_id].GetDropCount(), 0)
         # No intermediate ToRs relayed for 1-hop paths.
         for tor_id in (2, 3):
             self.assertEqual(
-                backend._tor_apps[tor_id].GetIngressFromUplinkCount(), 0)
+                backend._tor_switches[tor_id].GetIngressFromUplinkCount(), 0)
 
     def test_hoho_source_multi_hop_delivers(self):
         from openoptics import OpticalTopo, OpticalRouting
@@ -273,21 +273,21 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             nb_node=4, topo_fn=_topo, routing_fn=_routing,
             src=0, dst=2, num_packets=5, simulation_stop_s=0.7,
         )
-        self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 5)
-        self.assertEqual(backend._tor_apps[2].GetDeliveredToHostCount(), 5)
+        self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 5)
+        self.assertEqual(backend._tor_switches[2].GetDeliveredToHostCount(), 5)
         # HoHo picks a 2-hop path for (0,2) → exactly one intermediate
         # (tor1 or tor3) relays the forward direction and one relays
         # the reply. In the opera(4,1) schedule the forward and reply
         # intermediates may be the same or different; all that matters
         # is that the forwards are accounted for.
         intermediate_relays = sum(
-            int(backend._tor_apps[i].GetIngressFromUplinkCount())
+            int(backend._tor_switches[i].GetIngressFromUplinkCount())
             for i in (1, 3)
         )
         self.assertGreaterEqual(
             intermediate_relays, 1,
             "at least one intermediate ToR should have relayed SR traffic")
-        self.assertEqual(backend._ocs_app.GetDropCount(), 0)
+        self.assertEqual(backend._optical_switch.GetDropCount(), 0)
 
     def test_vlb_deterministic_uses_node_type_hop(self):
         """routing_vlb(random=False) produces 2-hop source-routes where
@@ -306,20 +306,20 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             src=0, dst=2, num_packets=5,
         )
         # tor0 source-routes; tor2 is destination.
-        self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 5)
-        self.assertEqual(backend._tor_apps[2].GetDeliveredToHostCount(), 5)
+        self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 5)
+        self.assertEqual(backend._tor_switches[2].GetDeliveredToHostCount(), 5)
         # No drops — cal_port_slice_to_node successfully resolved the
         # node-type second hop at every intermediate.
         for tor_id in range(4):
             self.assertEqual(
-                backend._tor_apps[tor_id].GetDropCount(), 0,
+                backend._tor_switches[tor_id].GetDropCount(), 0,
                 f"tor{tor_id} had drops — node-type resolution likely failed")
 
     def _find_ocs_peer_of_tor(self, backend, tor_id):
         """Return the OCS-side NetDevice wired to `tor_id`'s first uplink.
 
         Send()-ing from this device enters the tor's uplink channel,
-        firing ReceiveFromUplink on the TorApp under test.
+        firing ReceiveFromUplink on the TorSwitch under test.
         """
         tor_node = backend._tor_nodes[tor_id]
         for di in range(tor_node.GetNDevices()):
@@ -397,16 +397,16 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
                 hops=((99, 0, 0), (1, 0, 0)), current_idx=0,
             )
 
-            drops_before = int(backend._tor_apps[0].GetDropCount())
-            fwd_before = int(backend._tor_apps[0].GetForwardedCount())
+            drops_before = int(backend._tor_switches[0].GetDropCount())
+            fwd_before = int(backend._tor_switches[0].GetForwardedCount())
 
             peer_dev.Send(pkt, peer_dev.GetBroadcast(), 0x0800)
             ns.Simulator.Stop(ns.MilliSeconds(5))
             ns.Simulator.Run()
 
         return (
-            int(backend._tor_apps[0].GetDropCount()) - drops_before,
-            int(backend._tor_apps[0].GetForwardedCount()) - fwd_before,
+            int(backend._tor_switches[0].GetDropCount()) - drops_before,
+            int(backend._tor_switches[0].GetForwardedCount()) - fwd_before,
         )
 
     def test_verify_sr_cur_node_default_passes_wrong_tor(self):
@@ -451,11 +451,11 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
         # With nb_link=1 the "random" draw has only one option (uplink
         # 0), but the code path is still exercised. Drop count must stay
         # zero and the destination must receive all packets.
-        self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 5)
-        self.assertEqual(backend._tor_apps[2].GetDeliveredToHostCount(), 5)
+        self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 5)
+        self.assertEqual(backend._tor_switches[2].GetDeliveredToHostCount(), 5)
         for tor_id in range(4):
             self.assertEqual(
-                backend._tor_apps[tor_id].GetDropCount(), 0,
+                backend._tor_switches[tor_id].GetDropCount(), 0,
                 f"tor{tor_id} had drops under VLB random=True")
 
 

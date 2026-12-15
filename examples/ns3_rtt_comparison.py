@@ -152,8 +152,8 @@ def run_scenario(s: Scenario) -> dict:
         # NUM_FLOWS_PER_PAIR flows per directed pair (src != dst). Within a
         # pair's slot, flows are spaced INTERVAL_US apart so the source ToR
         # uplink isn't asked to drain all flows' first packets at the same
-        # simulated instant (otherwise the per-slice byte budget rejects
-        # them as ForwardSendFail). Different pairs are serialized so they
+        # simulated instant (otherwise they queue behind each other and the
+        # RTTs include that wait). Different pairs are serialized so they
         # don't compete on shared uplink/downlink. The traffic builder
         # auto-allocates a unique UDP port per flow.
         pairs = [(a, b) for a in SRC_NODES for b in DST_NODES if a != b]

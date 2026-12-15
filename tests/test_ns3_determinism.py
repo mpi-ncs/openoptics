@@ -146,22 +146,22 @@ class DeterministicPathTests(unittest.TestCase):
         # way (tor1 → OCS → tor0 → h0), so tor0/tor1 each see exactly one
         # ingress-from-host (their own host) and one ingress-from-uplink
         # (from the echo direction).
-        self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 1)
-        self.assertEqual(backend._tor_apps[0].GetForwardedCount(), 1)
-        self.assertEqual(backend._tor_apps[0].GetIngressFromUplinkCount(), 1)
-        self.assertEqual(backend._tor_apps[0].GetDeliveredToHostCount(), 1)
-        self.assertEqual(backend._tor_apps[1].GetIngressFromHostCount(), 1)
-        self.assertEqual(backend._tor_apps[1].GetForwardedCount(), 1)
-        self.assertEqual(backend._tor_apps[1].GetIngressFromUplinkCount(), 1)
-        self.assertEqual(backend._tor_apps[1].GetDeliveredToHostCount(), 1)
+        self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 1)
+        self.assertEqual(backend._tor_switches[0].GetForwardedCount(), 1)
+        self.assertEqual(backend._tor_switches[0].GetIngressFromUplinkCount(), 1)
+        self.assertEqual(backend._tor_switches[0].GetDeliveredToHostCount(), 1)
+        self.assertEqual(backend._tor_switches[1].GetIngressFromHostCount(), 1)
+        self.assertEqual(backend._tor_switches[1].GetForwardedCount(), 1)
+        self.assertEqual(backend._tor_switches[1].GetIngressFromUplinkCount(), 1)
+        self.assertEqual(backend._tor_switches[1].GetDeliveredToHostCount(), 1)
         for idle in (2, 3):
             self.assertEqual(
-                backend._tor_apps[idle].GetIngressFromHostCount(), 0,
+                backend._tor_switches[idle].GetIngressFromHostCount(), 0,
                 f"tor{idle} should have seen no host traffic")
             self.assertEqual(
-                backend._tor_apps[idle].GetIngressFromUplinkCount(), 0,
+                backend._tor_switches[idle].GetIngressFromUplinkCount(), 0,
                 f"tor{idle} should have seen no uplink traffic")
-        self.assertEqual(backend._ocs_app.GetDropCount(), 0)
+        self.assertEqual(backend._optical_switch.GetDropCount(), 0)
 
         # One-way delay ≈ 2 × host_delay + 2 × ocs_delay (+ a few μs of
         # per-hop transmission at 1 Gbps for a 64-byte packet). Put a
@@ -188,13 +188,13 @@ class DeterministicPathTests(unittest.TestCase):
 
         # Same delivery pattern as (a) — path is identical; only the
         # calendar-queue dwell time differs.
-        self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 1)
-        self.assertEqual(backend._tor_apps[1].GetDeliveredToHostCount(), 1)
-        self.assertEqual(backend._tor_apps[0].GetDeliveredToHostCount(), 1,
+        self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 1)
+        self.assertEqual(backend._tor_switches[1].GetDeliveredToHostCount(), 1)
+        self.assertEqual(backend._tor_switches[0].GetDeliveredToHostCount(), 1,
                          "echo reply should come back to tor0's host")
-        self.assertEqual(backend._ocs_app.GetDropCount(), 0)
+        self.assertEqual(backend._optical_switch.GetDropCount(), 0)
         for tor_id in range(4):
-            self.assertEqual(backend._tor_apps[tor_id].GetDropCount(), 0)
+            self.assertEqual(backend._tor_switches[tor_id].GetDropCount(), 0)
 
         # Expected delay = wait_for_send_slice + baseline wire delay.
         # arrival_ts=1, send_ts=2 → wait 1 slice = 10 ms = 10 * 1e6 ns.
@@ -225,13 +225,13 @@ class DeterministicPathTests(unittest.TestCase):
         )
 
         # Source and destination counters are tight:
-        self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 1,
+        self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 1,
                          "tor0 should have received one packet from h0")
-        self.assertEqual(backend._tor_apps[2].GetDeliveredToHostCount(), 1,
+        self.assertEqual(backend._tor_switches[2].GetDeliveredToHostCount(), 1,
                          "tor2 should have delivered one packet to h2")
         # Echo reply traveled back:
-        self.assertEqual(backend._tor_apps[2].GetIngressFromHostCount(), 1)
-        self.assertEqual(backend._tor_apps[0].GetDeliveredToHostCount(), 1)
+        self.assertEqual(backend._tor_switches[2].GetIngressFromHostCount(), 1)
+        self.assertEqual(backend._tor_switches[0].GetDeliveredToHostCount(), 1)
 
         # Across the possible intermediates (tor1, tor3) the total
         # ingress-from-uplink should equal the number of hops-through
@@ -241,11 +241,11 @@ class DeterministicPathTests(unittest.TestCase):
         # If HoHo finds a 1-hop direct path for either direction, the
         # sum drops to 1.
         intermediate_relays = sum(
-            int(backend._tor_apps[i].GetIngressFromUplinkCount())
+            int(backend._tor_switches[i].GetIngressFromUplinkCount())
             for i in (1, 3)
         )
         intermediate_forwards = sum(
-            int(backend._tor_apps[i].GetForwardedCount())
+            int(backend._tor_switches[i].GetForwardedCount())
             for i in (1, 3)
         )
         # At least one hop-through (the interesting scenario); every
@@ -260,9 +260,9 @@ class DeterministicPathTests(unittest.TestCase):
             "uplink — none should have been dropped or delivered locally")
 
         # Zero drops overall.
-        self.assertEqual(backend._ocs_app.GetDropCount(), 0)
+        self.assertEqual(backend._optical_switch.GetDropCount(), 0)
         for tor_id in range(4):
-            self.assertEqual(backend._tor_apps[tor_id].GetDropCount(), 0)
+            self.assertEqual(backend._tor_switches[tor_id].GetDropCount(), 0)
 
         # FlowMonitor: both directions got through.
         flow = self._flow_table(backend)

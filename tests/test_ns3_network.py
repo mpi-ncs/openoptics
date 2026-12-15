@@ -1,0 +1,343 @@
+# Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
+# Developed at the Max Planck Institute for Informatics, Network and Cloud Systems Group
+#
+# License: Creative Commons NC BY SA 4.0
+#
+# Whole-network ns-3 tests through the public API: what the user is told must
+# match what happened to their packets.
+
+import contextlib
+import io
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import unittest
+import warnings
+from unittest.mock import patch
+
+from tests.ns3_helpers import skip_if_no_ns3
+
+
+def make_net(circuits, *, nb_node, nb_link=1, routing_mode="Per-hop", deploy=True, **kw):
+    from openoptics import OpticalRouting, Toolbox
+    kw.setdefault("time_slice_duration_us", 1_000)
+    kw.setdefault("guardband_us", 0)
+    kw.setdefault("simulation_stop_s", 0.1)
+    net = Toolbox.BaseNetwork(name="t", backend="ns3", nb_node=nb_node,
+                              nb_link=nb_link, use_webserver=False, **kw)
+    net.deploy_topo(circuits)
+    if deploy:
+        net.deploy_routing(OpticalRouting.routing_direct(net.get_topo()),
+                           routing_mode=routing_mode)
+    return net
+
+
+def round_robin(nb_node):
+    from openoptics import OpticalTopo
+    return OpticalTopo.round_robin(nb_node=nb_node)
+
+
+def run(net):
+    """Run and return the printed report."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        net.start()
+    return buf.getvalue()
+
+
+def messages(caught, text):
+    return [str(w.message) for w in caught
+            if issubclass(w.category, RuntimeWarning) and text in str(w.message)]
+
+
+class NetTest(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {"OPENOPTICS_NS3_NO_PAUSE": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        from ns import ns
+        ns.Simulator.Destroy()
+        ns.Ipv4AddressGenerator.Reset()
+
+
+@skip_if_no_ns3
+class DeliveryTests(NetTest):
+
+    def test_overload_is_held_not_lost(self):
+        """100 Mbps over a circuit that is there a third of the time, with
+        every option at its default. The old sender lost 1 packet in 3."""
+        net = make_net(round_robin(4), nb_node=4, simulation_stop_s=0.5)
+        flow = net.udp_traffic().flow(0, 1, rate="100Mbps", start_s=0.0001,
+                                      duration_s=0.3).install()[0]
+        run(net)
+        stats = flow.stats()
+        self.assertGreater(stats.tx_packets, 3_000)
+        self.assertEqual(stats.rx_packets, stats.tx_packets)
+        self.assertGreater(int(net._backend._tor_switches[0].GetHeldCount()), 0)
+
+    def test_tcp_delivers_every_byte_exactly_once(self):
+        size = 300_001
+        for kw in ({}, {"cq_buffer_bytes": 12_000}):   # the second one drops
+            with self.subTest(**kw):
+                net = make_net(round_robin(4), nb_node=4, simulation_stop_s=8,
+                               ocs_tor_link_bw_gbps=0.1, tor_host_link_bw_gbps=1,
+                               **kw)
+                flow = net.tcp_traffic().bulk(0, 1, size_bytes=size,
+                                              start_s=0.001, stop_s=8).install()[0]
+                run(net)
+                sink = flow.apps[0].Get(0)
+                from ns import ns
+                got = int(sink.GetObject[ns.PacketSink]().GetTotalRx())
+                self.assertEqual(got, size)
+                dropped = net._backend.get_drop_reasons()
+                self.assertEqual(set(dropped), {"BUFFER_FULL"} if kw else set())
+
+    def test_both_uplinks_reach_the_right_host_in_one_hop(self):
+        """Wrongly wired switch ports still deliver, through an extra ToR."""
+        from openoptics import OpticalTopo
+        for mode in ("Per-hop", "Source"):
+            with self.subTest(mode=mode):
+                circuits = OpticalTopo.opera(nb_node=4, nb_link=2)
+                net = make_net(circuits, nb_node=4, nb_link=2, routing_mode=mode,
+                               simulation_stop_s=0.2)
+                used = {a["port1"] for g in net.slice_to_topo.values()
+                        for _, _, a in g.edges(data=True)}
+                self.assertEqual(used, {0, 1})
+                flows, builder = {}, net.udp_traffic()
+                for src in range(4):
+                    for dst in range(4):
+                        if src != dst:
+                            n = 10 + 4 * src + dst
+                            builder.flow(src, dst, num_packets=n, interval_s=0.0013,
+                                         start_s=0.001)
+                            flows[src, dst] = n
+                installed = builder.install()
+                run(net)
+                for (pair, n), flow in zip(flows.items(), installed):
+                    self.assertEqual(flow.stats().rx_packets, n, pair)
+                tors = net._backend._tor_switches
+                for t, tor in tors.items():
+                    expected = sum(n for (_, dst), n in flows.items() if dst == t)
+                    self.assertEqual(int(tor.GetIngressFromUplinkCount()), expected)
+                self.assertEqual(net._backend.get_drop_reasons(), {})
+
+    def test_one_way_delay_is_exact(self):
+        """Two hosts, always connected: delay is pure arithmetic."""
+        net = make_net(round_robin(2), nb_node=2,
+                       host_link_delay_us=5, ocs_link_delay_us=25)
+        flow = net.udp_traffic().flow(0, 1, num_packets=3, interval_s=0.01,
+                                      packet_size_bytes=100).install()[0]
+        run(net)
+        host_link = (100 + 28 + 2) * 8          # ns at 1 Gbps
+        uplink = (100 + 28 + 12 + 2) * 8
+        expected = 2 * (host_link + 5_000) + uplink + 2 * 25_000
+        stats = flow.stats()
+        self.assertEqual(round(stats.delay_min_s * 1e9), expected)
+        self.assertEqual(round(stats.delay_max_s * 1e9), expected)
+
+
+@skip_if_no_ns3
+class LossAccountingTests(NetTest):
+
+    def test_dropped_packets_are_reported_as_undelivered(self):
+        """No routes at all. FlowMonitor alone reports 0 lost here."""
+        net = make_net(round_robin(4), nb_node=4, deploy=False)
+        flow = net.udp_traffic().flow(0, 1, num_packets=10,
+                                      interval_s=0.001).install()[0]
+        report = run(net)
+        stats = flow.stats()
+        self.assertEqual((stats.tx_packets, stats.rx_packets), (10, 0))
+        self.assertEqual(stats.undelivered_packets, 10)
+        self.assertEqual(dict(stats.switch_drops), {"UNKNOWN_DESTINATION": 10})
+        self.assertEqual(net._backend.get_drop_reasons(), {"UNKNOWN_DESTINATION": 10})
+        self.assertIn("undelivered=10 (100.0%)", report)
+        self.assertRegex(report, r"UNKNOWN_DESTINATION\s+10\b")
+
+    def test_packets_still_queued_are_undelivered_but_not_dropped(self):
+        # 0 -> 1 is connected in one slice only; stop before it comes.
+        net = make_net(round_robin(4), nb_node=4, time_slice_duration_us=100_000,
+                       simulation_stop_s=0.05)
+        entries = {d: None for d in (1, 2, 3)}
+        now = {v for u, v in net.slice_to_topo[0].edges(0)}
+        later = min(set(entries) - now)
+        flow = net.udp_traffic().flow(0, later, num_packets=4, interval_s=0.001,
+                                      start_s=0.001).install()[0]
+        report = run(net)
+        stats = flow.stats()
+        self.assertEqual(stats.undelivered_packets, 4)
+        self.assertEqual(dict(stats.switch_drops), {})
+        self.assertEqual(int(net._backend._tor_switches[0].GetTotalQueueDepth()), 4)
+        self.assertIn("undelivered=4", report)
+
+    def test_drops_are_matched_to_the_flow_they_belong_to(self):
+        net = make_net(round_robin(4), nb_node=4, deploy=False)
+        net.deploy_routing(
+            [p for p in self._direct(net) if p.dst != 2], routing_mode="Per-hop")
+        good, bad = (net.udp_traffic()
+                     .flow(0, 1, num_packets=7, interval_s=0.001)
+                     .flow(0, 2, num_packets=5, interval_s=0.001).install())
+        run(net)
+        self.assertEqual(good.stats().undelivered_packets, 0)
+        self.assertEqual(dict(good.stats().switch_drops), {})
+        self.assertEqual(bad.stats().undelivered_packets, 5)
+        self.assertEqual(dict(bad.stats().switch_drops), {"NO_ROUTE": 5})
+
+    @staticmethod
+    def _direct(net):
+        from openoptics import OpticalRouting
+        return OpticalRouting.routing_direct(net.get_topo())
+
+    def test_packet_held_longer_than_ten_seconds_is_not_called_lost(self):
+        net = make_net(round_robin(4), nb_node=4, time_slice_duration_us=6_000_000,
+                       simulation_stop_s=20)
+        in_slice = {v: s for s, g in net.slice_to_topo.items() for _, v in g.edges(0)}
+        dst = next(d for d, s in in_slice.items() if s == 2)
+        flow = net.udp_traffic().flow(0, dst, num_packets=1, interval_s=1,
+                                      start_s=0.001).install()[0]
+        run(net)
+        stats = flow.stats()
+        self.assertGreater(stats.delay_avg_s, 10)
+        self.assertEqual((stats.rx_packets, stats.lost_packets), (1, 0))
+
+    def test_report_columns_match_the_counters(self):
+        net = make_net(round_robin(4), nb_node=4, simulation_stop_s=0.05)
+        net.udp_traffic().flow(0, 1, num_packets=13, interval_s=0.001,
+                               start_s=0.001).install()
+        report = run(net)
+        lines = [l.split() for l in report.splitlines()]
+        header = next(l for l in lines if l[:1] == ["switch"])
+        row = lambda name: dict(zip(header, next(l for l in lines if l[:1] == [name])))
+        self.assertEqual(
+            {k: row("tor0")[k] for k in ("from_host", "from_uplink", "forwarded",
+                                         "delivered", "drops", "queued")},
+            {"from_host": "13", "from_uplink": "0", "forwarded": "13",
+             "delivered": "0", "drops": "0", "queued": "0"})
+        self.assertEqual(row("tor1")["from_uplink"], "13")
+        self.assertEqual(row("tor1")["delivered"], "13")
+        self.assertEqual(row("ocs")["forwarded"], "13")
+
+
+@skip_if_no_ns3
+class WarningTests(NetTest):
+    """20 us slice, 5 us guardband, 1 us delay, 1 Gbps: 14 us = 1750 bytes."""
+
+    def build(self, **kw):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            net = make_net(round_robin(4), nb_node=4, **kw)
+        return net, caught
+
+    @staticmethod
+    def budget_us(ip_bytes):
+        """Slice that leaves exactly enough time for this packet."""
+        wire_ns = (ip_bytes + 14) * 8
+        assert wire_ns % 1_000 == 0
+        return wire_ns // 1_000
+
+    def test_setup_warns_exactly_when_a_full_size_packet_cannot_fit(self):
+        # 1486 + 14 bytes take 12 us; a 1500-byte packet needs 12.112 us.
+        for extra, expect in ((1, 0), (0, 1)):
+            net, caught = self.build(
+                time_slice_duration_us=self.budget_us(1486) + 5 + 1 + extra,
+                guardband_us=5)
+            got = messages(caught, "full-size")
+            self.assertEqual(len(got), expect, got)
+            if expect:
+                self.assertIn("largest that can is 1486 bytes", got[0])
+            net.stop_network()
+
+    def test_udp_flow_warns_one_byte_over_the_limit_and_matches_the_run(self):
+        limit = 1486 - 28
+        for size, fits in ((limit, True), (limit + 1, False)):
+            with self.subTest(size=size):
+                net, _ = self.build(time_slice_duration_us=18, guardband_us=5,
+                                    simulation_stop_s=0.02)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    flow = net.udp_traffic().flow(
+                        0, 1, num_packets=5, interval_s=0.001, start_s=0.001,
+                        packet_size_bytes=size).install()[0]
+                got = messages(caught, "h0 -> h1")
+                self.assertEqual(len(got), 0 if fits else 1)
+                report = run(net)
+                self.assertEqual(flow.stats().rx_packets, 5 if fits else 0)
+                self.assertEqual(net._backend.get_drop_reasons(),
+                                 {} if fits else {"TOO_BIG_FOR_SLICE": 5})
+                self.assertEqual("WARNING: 5 packets were too big" in report, not fits)
+
+    def test_source_route_headers_count_towards_the_limit(self):
+        """One hop adds 14 bytes, so the limit is 14 lower than per-hop."""
+        limit = 1486 - 14 - 28
+        for size, fits in ((limit, True), (limit + 1, False)):
+            with self.subTest(size=size):
+                net, _ = self.build(time_slice_duration_us=18, guardband_us=5,
+                                    simulation_stop_s=0.02, routing_mode="Source")
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    flow = net.udp_traffic().flow(
+                        0, 1, num_packets=5, interval_s=0.001, start_s=0.001,
+                        packet_size_bytes=size).install()[0]
+                self.assertEqual(len(messages(caught, "h0 -> h1")), 0 if fits else 1)
+                run(net)
+                self.assertEqual(flow.stats().rx_packets, 5 if fits else 0)
+
+    def test_static_topology_warns_about_any_guardband(self):
+        for guardband_us, expect in ((0, 0), (1, 1)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                net = make_net(round_robin(2), nb_node=2, guardband_us=guardband_us)
+            self.assertEqual(len(messages(caught, "one time slice")), expect)
+            net.stop_network()
+
+
+@skip_if_no_ns3
+class ConfigAndCleanupTests(NetTest):
+
+    def test_bad_intervals_and_sizes_are_rejected(self):
+        """A zero interval used to hang the run at time 0."""
+        for name in ("snapshot_interval_us", "cq_buffer_bytes"):
+            for bad in (0, -1, 1.5, True, "8"):
+                with self.subTest(name=name, bad=bad):
+                    with self.assertRaisesRegex(ValueError, name):
+                        make_net(round_robin(4), nb_node=4, **{name: bad})
+
+    def test_default_buffer_is_64_mb_and_can_be_changed(self):
+        net = make_net(round_robin(4), nb_node=4)
+        self.assertEqual(net._backend._cq_buffer_bytes, 64_000_000)
+        net.stop_network()
+
+    def test_conflicting_circuits_are_an_error(self):
+        from openoptics.backends.base import TableEntry
+        net = make_net(round_robin(4), nb_node=4)
+        peer = int(net._backend._optical_switch.LookupSchedule(0, 0))
+        other = next(p for p in range(1, 4) if p != peer)
+        entry = TableEntry(table="ocs_schedule", action="ocs_forward",
+                           match_keys={"ingress_port": other, "slice_id": 0},
+                           action_params={"egress_port": peer})
+        with self.assertRaisesRegex(ValueError, "two inputs"):
+            net._backend.load_table("ocs", [entry])
+        net.stop_network()
+
+    def test_a_failed_run_does_not_break_the_next_one(self):
+        from openoptics.backends.ns3.backend import Ns3Backend
+        net = make_net(round_robin(4), nb_node=4)
+        net.udp_traffic().flow(0, 1, num_packets=5, interval_s=0.001).install()
+        with patch.object(Ns3Backend, "print_report", side_effect=RuntimeError("boom")):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                run(net)
+
+        net = make_net(round_robin(4), nb_node=4)
+        flow = net.udp_traffic().flow(0, 1, num_packets=5,
+                                      interval_s=0.001).install()[0]
+        run(net)
+        self.assertEqual(flow.stats().rx_packets, 5)
+        self.assertEqual(int(net._backend._tor_switches[0].GetIngressFromHostCount()), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

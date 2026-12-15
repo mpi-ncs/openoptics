@@ -5,12 +5,12 @@
 #
 # License: Creative Commons NC BY SA 4.0
 # https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
-"""Event-driven sink for ns-3 ``TraceSource`` snapshots.
+"""Event-driven sink for ns-3 switch snapshots.
 
 Unlike :class:`Collector`, this has no polling thread. The ns-3 backend
-connects the :class:`OcsApp`/:class:`TorApp` ``"Snapshot"`` trace sources
-to :meth:`on_ocs_snapshot` / :meth:`on_tor_snapshot` via cppyy
-``MakeCallback``. Each trace fire invokes the Python callback
+passes :meth:`on_ocs_snapshot` / :meth:`on_tor_snapshot` to the
+``SetSnapshotListener`` of the :class:`OpticalSwitch` and each
+:class:`TorSwitch`. Each snapshot invokes the Python callback
 synchronously on the main simulation thread (GIL already held), writes
 a handful of :class:`MetricSample` rows to the Repository, and pushes
 them over the broker to live WebSocket subscribers.
@@ -78,7 +78,7 @@ class Ns3MetricSink:
             sort_order=16,
         )
         repo.upsert_metric_type(
-            "tor_overflow_drops", "ToR Slice Overflow Drops", "packets",
+            "tor_held", "ToR Held Packets", "packets",
             "line", sort_order=22,
         )
 
@@ -87,7 +87,7 @@ class Ns3MetricSink:
     # ------------------------------------------------------------------
 
     def on_ocs_snapshot(self, sim_time_us, fwd, drop) -> None:
-        """OcsApp::m_snapshotTrace payload: (sim_time_us, forward, drop)."""
+        """OpticalSwitch::SnapshotListener payload: (sim_time_us, forward, drop)."""
         if self._repo is None:
             return  # Not bound yet (NullDashboard / uninitialized) — no-op.
         self._persist(
@@ -100,11 +100,11 @@ class Ns3MetricSink:
 
     def on_tor_snapshot(self, sim_time_us, tor_id, fwd, delivered, drops,
                         total_depth, peak_depth, total_bytes, peak_bytes,
-                        cq_drops, ingress_from_host, ingress_from_uplink,
-                        overflow_drops) -> None:
-        """TorApp::m_snapshotTrace payload.
+                        buffer_full_drops, ingress_from_host, ingress_from_uplink,
+                        held) -> None:
+        """TorSwitch::SnapshotListener payload.
 
-        ``cq_drops`` / ``ingress_from_host`` / ``ingress_from_uplink`` are
+        ``buffer_full_drops`` / ``ingress_from_host`` / ``ingress_from_uplink`` are
         received but not yet persisted — reserved for follow-up metric
         types. (Emitting them now would force the UI to handle unregistered
         metric_types on the first load.)
@@ -122,7 +122,7 @@ class Ns3MetricSink:
                 ("queue_peak",        dev, float(peak_depth)),
                 ("queue_bytes",       dev, float(total_bytes)),
                 ("queue_peak_bytes",  dev, float(peak_bytes)),
-                ("tor_overflow_drops", dev, float(overflow_drops)),
+                ("tor_held",          dev, float(held)),
             ),
         )
 
