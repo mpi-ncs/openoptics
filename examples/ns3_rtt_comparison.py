@@ -123,23 +123,14 @@ def run_scenario(s: Scenario) -> dict:
         nb_node=NB_NODE,
         nb_link=NB_LINK,
         time_slice_duration_us=TIME_SLICE_US,
-        # Reserve ~2 µs at the end of each slot so the same-slice send
-        # cascade (1 µs ToR→OCS + 1 µs OCS→ToR per hop) on multi-hop
-        # source-routed paths can't push the last OCS receive past the
-        # slot boundary; without this, source-routed packets late in a
-        # slot get routed by the next slot's OCS schedule and end up at
-        # the wrong ToR.
+        # Time the optical switch needs to change circuits. ToRs do not send
+        # during it.
         guardband_us=2,
         ocs_tor_link_bw_gbps=OCS_TOR_LINK_BW_GBPS,
         tor_host_link_bw_gbps=TOR_HOST_LINK_BW_GBPS,
-        # Per-hop admission control: when an outgoing slot is too full to
-        # drain this packet within its active window, walk
-        # (dst, arrival_ts+offset) and pick the first slot that fits — so
-        # late-in-slot packets reroute to a near-future slot instead of
-        # falling through to the calendar queue and waiting a full
-        # schedule cycle. Only effective for the per-hop scenarios; SR
-        # mode goes through HandleSourceRoutedUplink which doesn't
-        # consult ADM.
+        # Per-hop packets that cannot leave in their slice take the route of
+        # the next slice with room, instead of waiting a full cycle. Source-
+        # routed packets always wait for their planned slice.
         admission_control=True,
         use_webserver=False,
         simulation_stop_s=SIMULATION_STOP_S,
@@ -152,8 +143,8 @@ def run_scenario(s: Scenario) -> dict:
         # NUM_FLOWS_PER_PAIR flows per directed pair (src != dst). Within a
         # pair's slot, flows are spaced INTERVAL_US apart so the source ToR
         # uplink isn't asked to drain all flows' first packets at the same
-        # simulated instant (otherwise the per-slice byte budget rejects
-        # them as ForwardSendFail). Different pairs are serialized so they
+        # simulated instant (otherwise they queue behind each other and the
+        # RTTs include that wait). Different pairs are serialized so they
         # don't compete on shared uplink/downlink. The traffic builder
         # auto-allocates a unique UDP port per flow.
         pairs = [(a, b) for a in SRC_NODES for b in DST_NODES if a != b]

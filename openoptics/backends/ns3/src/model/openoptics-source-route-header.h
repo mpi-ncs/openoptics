@@ -41,6 +41,13 @@ namespace openoptics
 class OpenOpticsSourceRouteHeader : public Header
 {
   public:
+    // 16-hop ceiling — 4× the Mininet P4 impl and plenty for current
+    // routing algorithms.
+    static constexpr uint8_t kMaxHops = 16;
+
+    // [hop_count:1][current_idx:1], then three u32 per hop.
+    static constexpr uint32_t BytesFor(uint32_t hops) { return 2 + 12 * hops; }
+
     // Plain struct (not an ns-3 type) — trivial across the cppyy boundary.
     struct Hop
     {
@@ -67,10 +74,6 @@ class OpenOpticsSourceRouteHeader : public Header
     void Print(std::ostream& os) const override;
 
   private:
-    // 16-hop ceiling — 4× the Mininet P4 impl and plenty for current
-    // routing algorithms.
-    static constexpr uint8_t kMaxHops = 16;
-
     uint8_t m_currentIdx;
     std::vector<Hop> m_hops;
 };

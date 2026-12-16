@@ -10,7 +10,7 @@ The only user-visible differences vs. the Mininet example:
   just runs the simulator for ``simulation_stop_s`` seconds;
 * traffic is specified up front via the ns-3 traffic builder instead of
   being generated interactively with ``h0 ping h1``;
-* dashboard telemetry comes from ns-3 TraceSources on each OcsApp/TorApp,
+* dashboard telemetry comes from snapshots of each OpticalSwitch/TorSwitch,
   sampled at sub-slice cadence so short-lived calendar-queue occupancy is
   visible.
 

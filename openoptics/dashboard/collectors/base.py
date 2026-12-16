@@ -27,6 +27,9 @@ log = logging.getLogger(__name__)
 
 
 class Collector(ABC):
+    # Wait before the first poll, so the backend has time to create switches.
+    settle_s = 1.0
+
     def __init__(self, interval_s: float = 1.0, name: Optional[str] = None):
         self.interval_s = interval_s
         self.name = name or self.__class__.__name__
@@ -63,9 +66,7 @@ class Collector(ABC):
             self._thread = None
 
     def _run(self) -> None:
-        # Mirror the old behaviour: a short settling delay so the backend has
-        # time to actually create switches before the first poll.
-        if self._stop.wait(1.0):
+        if self._stop.wait(self.settle_s):
             return
         while not self._stop.is_set():
             tick_start = time.monotonic()

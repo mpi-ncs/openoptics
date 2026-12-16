@@ -7,7 +7,7 @@ That keeps validation easy to unit-test in environments without ns-3.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import ceil, floor
 import re
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple, Union
@@ -185,6 +185,13 @@ class FlowStats:
     All times are seconds; ``nan`` is used where a quantity is undefined
     (e.g. delays when nothing was received). ``fct_s`` is the flow
     completion time (``timeLastRxPacket - timeFirstTxPacket``).
+
+    ``undelivered_packets`` is everything sent but not received: dropped, or
+    still queued when the run ended. ``lost_packets`` is FlowMonitor's own
+    count, which only sees drops inside the hosts. ``switch_drops`` counts
+    what the switches dropped, by reason; it counts wire packets, so one
+    fragmented IP packet can appear several times, and only fragments that
+    carry ports are matched to a flow.
     """
 
     src_ip: str
@@ -203,6 +210,11 @@ class FlowStats:
     jitter_avg_s: float
     fct_s: float
     throughput_bps: float
+    switch_drops: Mapping[str, int] = field(default_factory=dict)
+
+    @property
+    def undelivered_packets(self) -> int:
+        return self.tx_packets - self.rx_packets
 
 
 @dataclass(frozen=True)

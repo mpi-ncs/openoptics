@@ -33,11 +33,12 @@ if __name__ == "__main__":
     paths = OpticalRouting.routing_vlb(net.get_topo(), net.tor_ocs_ports)
     assert net.deploy_routing(paths, routing_mode="Source")
 
-    # h0 -> h2: no direct (0,2) circuit in round_robin(4), so traffic takes
-    # a 2-hop VLB path. Post-run report's per-tor counters will show the
-    # intermediate hop picking up ingress_from_uplink=n and forwarding it.
+    # h0 and h2 are directly connected in one of the three slices. Packets that
+    # arrive in the other two take a 2-hop path, so the report shows tor1 and
+    # tor3 forwarding them. The 11 ms interval is not a multiple of the slice
+    # or cycle length, so packets arrive in every slice.
     net.udp_traffic() \
         .echo(0, 2, start_s=0.05, stop_s=0.8,
-              num_packets=20, interval_s=0.03) \
+              num_packets=66, interval_s=0.011) \
         .install()
     net.start()

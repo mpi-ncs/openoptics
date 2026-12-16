@@ -1,6 +1,8 @@
 # Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
 # License: Creative Commons NC BY SA 4.0
+import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -40,17 +42,9 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(ordered[0], "top_priority")
 
     def test_epoch_naming_appends_suffix_on_collision(self):
-        self.repo.create_epoch("21-04-2026")
-        self.assertEqual(
-            self.repo.next_epoch_display_name("21-04-2026"), "21-04-2026 (1)"
-        )
-        self.repo.create_epoch("21-04-2026 (1)")
-        self.assertEqual(
-            self.repo.next_epoch_display_name("21-04-2026"), "21-04-2026 (2)"
-        )
-
-    def test_epoch_naming_is_stable_across_unique_seeds(self):
-        self.assertEqual(self.repo.next_epoch_display_name("fresh"), "fresh")
+        names = [self.repo.create_unique_epoch("21-04-2026").display_name
+                 for _ in range(3)]
+        self.assertEqual(names, ["21-04-2026", "21-04-2026 (1)", "21-04-2026 (2)"])
 
     def test_insert_and_query_samples_round_trip(self):
         epoch = self.repo.create_epoch("ep1")
@@ -80,10 +74,78 @@ class TestRepository(unittest.TestCase):
             MetricSample("drop_count", "tor0", 5, 0, now, epoch.id, {}),
             MetricSample("queue_depth", "tor1", 2, 0, now, epoch.id, {}),
         ])
-        depth_only = self.repo.query_samples(epoch.id, metric_type="queue_depth")
-        self.assertEqual({s.device for s in depth_only}, {"tor0", "tor1"})
-        tor0_only = self.repo.query_samples(epoch.id, device="tor0")
-        self.assertEqual({s.metric_type for s in tor0_only}, {"queue_depth", "drop_count"})
+        other = self.repo.create_epoch("other")
+        self.repo.insert_samples([
+            MetricSample("queue_depth", "tor0", 99, 0, now, other.id, {}),
+        ])
+
+        def rows(**kw):
+            return sorted((s.metric_type, s.device, s.value)
+                          for s in self.repo.query_samples(epoch.id, **kw))
+
+        self.assertEqual(rows(metric_type="queue_depth"),
+                         [("queue_depth", "tor0", 1), ("queue_depth", "tor1", 2)])
+        self.assertEqual(rows(device="tor0"),
+                         [("drop_count", "tor0", 5), ("queue_depth", "tor0", 1)])
+        self.assertEqual(rows(metric_type="queue_depth", device="tor1"),
+                         [("queue_depth", "tor1", 2)])
+
+    def test_a_batch_is_saved_completely_or_not_at_all(self):
+        epoch = self.repo.create_epoch("ep")
+        now = time.time()
+        good = MetricSample("queue_depth", "tor0", 1, 0, now, epoch.id, {})
+        bad = MetricSample("queue_depth", "tor0", 1, 0, now, 12345, {})
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repo.insert_samples([good, bad, good])
+        self.assertEqual(self.repo.query_samples(epoch.id), [])
+        # The failure must not leave a transaction open.
+        self.repo.insert_samples([good])
+        self.assertEqual(len(self.repo.query_samples(epoch.id)), 1)
+
+    def test_a_failed_commit_saves_nothing_and_does_not_block_later_writes(self):
+        epoch = self.repo.create_epoch("ep")
+        insert = ("INSERT INTO metric_samples "
+                  "(epoch_id, metric_type, device, value, timestep, timestamp) "
+                  "VALUES (?, 'queue_depth', 'tor0', 1, 0, 0)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.repo._transaction():
+                # Foreign keys are now checked by COMMIT, so that is what fails.
+                self.repo._conn.execute("PRAGMA defer_foreign_keys = ON")
+                self.repo._conn.execute(insert, (epoch.id,))
+                self.repo._conn.execute(insert, (12345,))
+        self.assertEqual(self.repo.query_samples(epoch.id), [])
+        self.assertEqual(self.repo.create_unique_epoch("ep").display_name, "ep (1)")
+
+    def test_an_error_sqlite_already_rolled_back_is_still_reported(self):
+        with self.assertRaisesRegex(sqlite3.OperationalError, "disk is full"):
+            with self.repo._transaction():
+                self.repo._conn.execute("ROLLBACK")   # as SQLite does itself
+                raise sqlite3.OperationalError("database or disk is full")
+        self.repo.create_unique_epoch("next")
+
+    def test_two_processes_starting_together_get_different_names(self):
+        """Two connections to one file, as two simulations would have."""
+        path = Path(self._tmpdir.name) / "shared.sqlite3"
+        repos = [Repository(path) for _ in range(4)]
+        self.addCleanup(lambda: [r.close() for r in repos])
+        barrier, names, errors = threading.Barrier(4), [], []
+
+        def create(repo):
+            try:
+                for _ in range(10):
+                    barrier.wait(timeout=10)
+                    names.append(repo.create_unique_epoch("same").display_name)
+            except Exception as e:
+                errors.append(e)
+                barrier.abort()
+
+        threads = [threading.Thread(target=create, args=(r,)) for r in repos]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(set(names)), 40)
 
     def test_distinct_devices(self):
         epoch = self.repo.create_epoch("ep3")

@@ -77,8 +77,8 @@ Then:
 ```python
 from ns import ns
 
-ocs = ns.CreateObject["ns3::openoptics::OcsApp"]()
-print(ocs.GetInstanceTypeId().GetName())  # ns3::openoptics::OcsApp
+ocs = ns.CreateObject["ns3::openoptics::OpticalSwitch"]()
+print(ocs.GetInstanceTypeId().GetName())  # ns3::openoptics::OpticalSwitch
 ```
 
 ### 1.3 Helper CLI: `openoptics-install-ns3`
@@ -234,11 +234,11 @@ The table lists the parameters most relevant to an ns-3 run.
 | `link_delay_us` | int | ns-3 | Shorthand default for both host/ocs link delays |
 | `host_link_delay_us` | int | ns-3 | Host↔ToR propagation delay; overrides `link_delay_us` |
 | `ocs_link_delay_us` | int | ns-3 | ToR↔OCS propagation delay; overrides `link_delay_us` |
-| `cq_buffer_bytes` | int | ns-3 | Total byte buffer limit for each ToR calendar queue across all slices and uplinks; default `1_048_576` |
+| `cq_buffer_bytes` | int | ns-3 | Packet memory of each ToR, shared by all slices, uplinks and the host port; default `64_000_000` (as on a Tofino 2). Each output port is guaranteed 4 KB of it, or less if the buffer is smaller than 8 KB per port |
 | `simulation_stop_s` | float | ns-3 | Simulated-seconds budget before `run()` returns |
-| `snapshot_interval_us` | int | ns-3 | Dashboard sampling cadence; default is one sample per slice |
+| `snapshot_interval_us` | int | ns-3 | Dashboard sampling cadence, at least 1; default is one sample per slice |
 | `verify_sr_cur_node` | bool | ns-3 | Opt-in P4-style `verify_desired_node` for source routing |
-| `admission_control` | bool | ns-3 | Per-hop ADM: forward only on a target slot that can drain queued bytes plus this packet; source routing is untouched |
+| `admission_control` | bool | ns-3 | Per-hop routing only: when a packet cannot leave in the slice its route gives, because that slice is already full or the packet arrived too late to finish sending in it, use the route of the next slice with room. If there is none, or the option is off (the default), the packet waits for its original slice in a later cycle |
 
 ---
 
@@ -262,10 +262,14 @@ openoptics/backends/ns3/
 └── src/                    ← contrib module; symlinked into <NS3_DIR>/contrib/openoptics
     ├── CMakeLists.txt      build_lib(LIBNAME openoptics SOURCE_FILES ...)
     └── model/
-        ├── openoptics-ocs-app.{h,cc}               OCS: time-gated forwarding
-        ├── openoptics-tor-app.{h,cc}               ToR: ingress + calendar queue + per-hop/SR dispatch
-        ├── openoptics-calendar-queue.h             templated per-slice queue
-        ├── openoptics-header.{h,cc}                per-packet mode + dst_node + arrival_ts
+        ├── openoptics-optical-switch.{h,cc}        OCS: time-gated forwarding
+        ├── openoptics-tor-switch.{h,cc}            ToR: connects the parts below
+        ├── openoptics-time-flow-table.{h,cc}       ToR tables, per-hop and source routing
+        ├── openoptics-calendar-queue-port.{h,cc}   per-slice queues and the sending loop
+        ├── openoptics-shared-buffer.h              packet memory shared by the ports
+        ├── openoptics-slice-clock.h                slices, guardband and what fits
+        ├── openoptics-drop-counter.{h,cc}          drops by reason and by flow
+        ├── openoptics-header.{h,cc}                per-packet forward_type + dst_node + arrival_ts
         └── openoptics-source-route-header.{h,cc}   variable-length SR hop list
 ```
 
@@ -299,7 +303,7 @@ user's machine                                     <NS3_DIR>
                                                                               │
    python3                                                                    │
    └─ from ns import ns                   ←────── cppyy JITs bindings ────────┘
-      └─ ns.openoptics.{OcsApp,TorApp,…} (auto-loaded from lock file)
+      └─ ns.openoptics.{OpticalSwitch,TorSwitch,…} (auto-loaded from lock file)
 ```
 
 1. **Check.** The helper verifies that the required tools are on `$PATH`.
@@ -355,7 +359,7 @@ cppyy's on-demand JIT:
 `Ns3Backend.setup()` lazily runs `from ns import ns`, so importing the
 OpenOptics package does not require a built ns-3 tree. It then constructs
 `NodeContainer`s for hosts, ToRs, and the OCS; wires the point-to-point
-channels; instantiates `openoptics::OcsApp` and `openoptics::TorApp`; and sets
+channels; instantiates `openoptics::OpticalSwitch` and `openoptics::TorSwitch`; and sets
 up a `FlowMonitor` on the host nodes. OCS ports are registered in port-major
 order (`for link_id: for tor_id:`), matching Toolbox's
 `cal_node_port_to_ocs_port(node_id, port_id) = port_id * nb_node + node_id`
@@ -363,17 +367,17 @@ encoding. As a result, schedule entries from `gen_ocs_commands()` pass through
 `_apply_entry` unchanged.
 
 `load_table()` dispatches each `TableEntry` to a C++ setter on the
-appropriate app:
+appropriate switch:
 
 | Table | Handler |
 |---|---|
-| `ocs_schedule` | `OcsApp::AddScheduleEntry(ingress, slice, egress)` |
-| `ip_to_dst_node` | `TorApp::AddIpToDst` |
-| `per_hop_routing` | `TorApp::AddPerHopEntry` |
-| `arrive_at_dst` | `TorApp::AddArriveAtDst` |
-| `cal_port_slice_to_node` | `TorApp::AddCalPortSliceToNode` |
-| `add_source_routing_entries` | `TorApp::AddSourceRoutingEntry` |
-| `verify_desired_node` | no-op (ns-3 does this in code; gate at `TorApp::SetVerifySrCurNode`) |
+| `ocs_schedule` | `OpticalSwitch::AddScheduleEntry(ingress, slice, egress)` |
+| `ip_to_dst_node` | `TorSwitch::AddIpToDst` |
+| `per_hop_routing` | `TorSwitch::AddPerHopEntry` |
+| `arrive_at_dst` | `TorSwitch::AddArriveAtDst` |
+| `cal_port_slice_to_node` | `TorSwitch::AddCalPortSliceToNode` |
+| `add_source_routing_entries` | `TorSwitch::AddSourceRoutingEntry` |
+| `verify_desired_node` | no-op (ns-3 does this in code; gate at `TorSwitch::SetVerifySrCurNode`) |
 
 `run()` calls `Simulator::Run()` until `simulation_stop_s`, prints a counter
 and FlowMonitor report, and pauses for Enter in interactive terminals so the
@@ -382,14 +386,45 @@ dashboard stays up.
 `supports_device_manager = False` and `supports_cli = False` because the
 simulator has no Thrift/gRPC control plane and no interactive shell. When
 `use_webserver=True`, `setup_dashboard()` attaches an `Ns3MetricSink` to
-`OcsApp::SetSnapshotListener` and `TorApp::SetSnapshotListener`, so the
+`OpticalSwitch::SetSnapshotListener` and `TorSwitch::SetSnapshotListener`, so the
 dashboard receives simulator telemetry without a `DeviceManager`.
 
 ToR queue snapshots expose packet-count metrics (`queue_depth`,
-`queue_peak`) and byte metrics (`queue_bytes`, `queue_peak_bytes`). The
-byte limit configured by `cq_buffer_bytes` is a buffer-admission limit; the
-per-slice transmit budget still comes from link rate, slice duration,
-guardband, and OCS propagation delay.
+`queue_peak`), byte metrics (`queue_bytes`, `queue_peak_bytes`) and
+`tor_held`, the number of times a packet was still queued when its slice ended.
+
+#### How a ToR sends packets
+
+Each uplink has one queue per slice. While a slice is open, its queue is sent
+one packet at a time, in order. A packet is only started if it can cross the
+optical switch before the slice goes dark; otherwise it stays at the head of
+the queue for the next cycle. Packets behind it wait, even if they are smaller.
+
+So overload shows up as **delay**, and as drops only once the ToR's buffer
+(`cq_buffer_bytes`) is full. 64 MB is about half a second of traffic at 1 Gbps;
+set a smaller buffer if you study TCP and want it to see losses earlier.
+
+A packet that needs more than a whole slice can never be sent. It is dropped as
+`TOO_BIG_FOR_SLICE`, and you are warned at setup, when the traffic is installed,
+and in the report.
+
+The optical switch does not buffer or re-send packets: each is transmitted once
+by the ToR and passes through. A packet must be inside the light window from its
+first bit to its last.
+
+There is no hop limit. Per-hop routes that form a loop keep packets moving until
+the run ends; `from_uplink` counts far above the delivered packets are the sign.
+
+The design is described in
+[design/ns3-switch-architecture.md](design/ns3-switch-architecture.md).
+
+#### What counts as loss
+
+| Value | Meaning |
+|---|---|
+| `stats().undelivered_packets` | Sent but not received: dropped, or still queued when the run ended. The report's loss percentage uses this |
+| `stats().switch_drops` | Drops in the ToRs and the optical switch for this flow, by reason. Only the first fragment of a fragmented IP packet can be matched to its flow; the totals in the report count every fragment |
+| `stats().lost_packets` | FlowMonitor's own count, which only sees drops inside the hosts |
 
 ### 2.5 Upgrade path
 
@@ -424,7 +459,7 @@ suite ship with the repo.
 | Python-binding discovery via ns-3's cppyy loader (`from ns import ns; ns.openoptics.…`) | ✅ |
 | `TypeId` registration for contrib classes (`NS_OBJECT_ENSURE_REGISTERED`) | ✅ |
 | `Ns3Backend.setup/load_table/run/…` (the `BackendBase` interface) | ✅ |
-| C++ models: `OcsApp`, `TorApp`, `CalendarQueue`, `OpenOpticsHeader`, `OpenOpticsSourceRouteHeader` | ✅ |
+| C++ models: `OpticalSwitch`, `TorSwitch`, `OpenOpticsHeader`, `OpenOpticsSourceRouteHeader` | ✅ |
 | Routing modes: per-hop + source routing; direct / HoHo / VLB (random and node-type) | ✅ |
 | Dashboard sink (`Ns3MetricSink`) — live OCS + ToR counters into the FastAPI/SQLite dashboard | ✅ |
 | Public traffic builders: `net.udp_traffic()` / `net.tcp_traffic()` | ✅ |
@@ -440,8 +475,14 @@ Technique Notes:
   or `guardband_ms` and stores the canonical value in microseconds before
   calling the backend. When `guardband_us + ocs_link_delay_us >=
   time_slice_duration_us`, a `RuntimeWarning` is emitted and the
-  simulation can produce zero throughput — the OCS dark window and ToR
-  byte-budget admission both reject candidate packets.
+  run has zero throughput: no packet fits in a slice. A static topology with
+  no guardband is not limited by slices, so this does not apply to it.
+- **Redeploying.** The number of time slices can change until the simulation
+  starts; call `deploy_routing()` again afterwards. During a run it raises an
+  error.
+- **Static topologies.** With one time slice the circuits never change, so any
+  guardband only wastes time. `BaseNetwork` warns about it; set
+  `guardband_us=0` (the default is 25 ms).
 - **Source-route `cur_node` check.** Off by default for performance. Set
   `verify_sr_cur_node=True` as a backend kwarg to enable P4-style
   `verify_desired_node` semantics; misrouted SR packets then increment

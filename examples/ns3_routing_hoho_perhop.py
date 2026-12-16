@@ -2,7 +2,7 @@
 
 Opera-style topology with multi-hop HoHo routing (up to 2 hops). The per-
 hop mode means each ToR independently looks up its own next hop against
-the ``per_hop_routing`` table; our TorApp's uplink-ingress path re-stamps
+the ``per_hop_routing`` table; our TorSwitch's uplink-ingress path re-stamps
 the OpenOpticsHeader and re-routes, which is exactly what HoHo needs for
 intermediate hops.
 

@@ -9,14 +9,21 @@ build_lib(
     SOURCE_FILES
         model/openoptics-header.cc
         model/openoptics-source-route-header.cc
-        model/openoptics-ocs-app.cc
-        model/openoptics-tor-app.cc
+        model/openoptics-drop-counter.cc
+        model/openoptics-calendar-queue-port.cc
+        model/openoptics-time-flow-table.cc
+        model/openoptics-optical-switch.cc
+        model/openoptics-tor-switch.cc
     HEADER_FILES
         model/openoptics-header.h
         model/openoptics-source-route-header.h
-        model/openoptics-calendar-queue.h
-        model/openoptics-ocs-app.h
-        model/openoptics-tor-app.h
+        model/openoptics-slice-clock.h
+        model/openoptics-shared-buffer.h
+        model/openoptics-drop-counter.h
+        model/openoptics-calendar-queue-port.h
+        model/openoptics-time-flow-table.h
+        model/openoptics-optical-switch.h
+        model/openoptics-tor-switch.h
     LIBRARIES_TO_LINK
         ${libcore}
         ${libnetwork}

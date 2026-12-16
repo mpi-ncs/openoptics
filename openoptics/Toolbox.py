@@ -15,6 +15,7 @@ import warnings
 import networkx as nx
 import openoptics.utils as utils
 from openoptics.backends import create_backend
+from openoptics.backends.base import warn_if_static_with_guardband
 from openoptics.dashboard import NullDashboard
 from openoptics.DeviceManager import DeviceManager
 from openoptics.OpticalCLI import OpticalCLI
@@ -223,6 +224,12 @@ class BaseNetwork:
 
     def create_nodes(self):
         """Create nodes via the configured backend."""
+        if self.arch_mode == "TO":
+            warn_if_static_with_guardband(
+                nb_time_slices=self.nb_time_slices,
+                guardband_us=self.guardband_us,
+                slice_duration_us=self.time_slice_duration_us,
+            )
         self._backend.setup(
             nb_node=self.nb_node,
             nb_host_per_tor=self.nb_host_per_tor,
@@ -330,12 +337,16 @@ class BaseNetwork:
         interactive CLI and drive the backend's own ``run()`` instead; this
         path is taken by the ns-3 backend.
         """
-        self.start_monitor()
-        if getattr(self._backend, "supports_cli", True):
-            self.start_cli()
-        else:
-            self._backend.run()
-        self.stop_network()
+        try:
+            self.start_monitor()
+            if getattr(self._backend, "supports_cli", True):
+                self.start_cli()
+            else:
+                self._backend.run()
+        finally:
+            # Also on errors: ns-3 keeps process-wide state, and a dashboard
+            # left running would hold its port.
+            self.stop_network()
 
     def start_traffic_aware(
         self, topo_func=None, routing_func=None, routing_mode=None, update_interval=1
@@ -511,6 +522,10 @@ class BaseNetwork:
         and load them to OCS.
         Create nodes in the backend if it is the first time deploy_topo is called.
 
+        If the number of time slices differs from the last deployment, the old
+        routes no longer apply: call deploy_routing() again. The ns-3 backend
+        accepts such a change only before the simulation starts.
+
         Args:
             circuits (list, optional): A list of tuples (time_slice, node1, node2, port1, port2). Defaults to [].
             start_fresh (bool, optional): Whether to start with a fresh topology. Defaults to False.
@@ -519,12 +534,20 @@ class BaseNetwork:
             bool: Whether the given circuits are successfully deployed.
         """
 
+        nb_time_slices_hint = max((c[0] + 1 for c in circuits), default=0)
+        kept = set() if start_fresh else set(self.slice_to_topo)
+        nb_time_slices = len(kept.union(range(nb_time_slices_hint)))
+        if nb_time_slices == 0:
+            raise Exception("No time slices deployed.")
+        if self.nodes_created and nb_time_slices != self.nb_time_slices:
+            # The backend may refuse, so ask before changing anything.
+            self._backend.set_nb_time_slices(nb_time_slices)
+        self.nb_time_slices = nb_time_slices
+
         if start_fresh:
             self.slice_to_topo = {}
 
-        nb_time_slices_hint = 0
         for time_slice, node1, node2, port1, port2 in circuits:
-            nb_time_slices_hint = max(nb_time_slices_hint, time_slice + 1)
             if node1 == -1 or node2 == -1:
                 # Placeholder for an empty time slice (e.g. guardband with no circuits)
                 continue
@@ -537,10 +560,6 @@ class BaseNetwork:
             if ts not in self.slice_to_topo:
                 self.slice_to_topo[ts] = nx.DiGraph()
                 self.slice_to_topo[ts].add_nodes_from(range(self.nb_node))
-
-        self.nb_time_slices = len(self.slice_to_topo.keys())
-        if self.nb_time_slices == 0:
-            raise Exception("No time slices deployed.")
 
         if self.nodes_created:
             self.dashboard.update_topology(self.slice_to_topo)

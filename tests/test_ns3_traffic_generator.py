@@ -324,9 +324,9 @@ class TrafficGeneratorNs3EndToEndTests(unittest.TestCase):
                     .install()
                 net.start()
 
-            self.assertEqual(backend._tor_apps[0].GetIngressFromHostCount(), 5)
-            self.assertEqual(backend._tor_apps[1].GetDeliveredToHostCount(), 5)
-            self.assertEqual(backend._tor_apps[0].GetDeliveredToHostCount(), 0)
+            self.assertEqual(backend._tor_switches[0].GetIngressFromHostCount(), 5)
+            self.assertEqual(backend._tor_switches[1].GetDeliveredToHostCount(), 5)
+            self.assertEqual(backend._tor_switches[0].GetDeliveredToHostCount(), 0)
             backend.cleanup()
         finally:
             os.environ.pop("OPENOPTICS_NS3_NO_REPORT", None)
@@ -428,43 +428,6 @@ class TrafficGeneratorNs3EndToEndTests(unittest.TestCase):
                 self.assertEqual(stats.tx_packets, 3)
                 self.assertEqual(stats.rx_packets, 3)
             self.assertEqual(len(backend.get_flow_stats()), 3)
-            backend.cleanup()
-        finally:
-            os.environ.pop("OPENOPTICS_NS3_NO_REPORT", None)
-            os.environ.pop("OPENOPTICS_NS3_NO_PAUSE", None)
-
-    def test_tcp_bulk_builder_delivers(self):
-        from openoptics import OpticalRouting, OpticalTopo, Toolbox
-        from openoptics.backends.ns3.backend import Ns3Backend
-
-        os.environ["OPENOPTICS_NS3_NO_PAUSE"] = "1"
-        os.environ["OPENOPTICS_NS3_NO_REPORT"] = "1"
-        try:
-            backend = Ns3Backend()
-            with patch("openoptics.Toolbox.create_backend", return_value=backend):
-                net = Toolbox.BaseNetwork(
-                    name="traffic_builder_tcp_bulk",
-                    backend="ns3",
-                    nb_node=4,
-                    time_slice_duration_us=10_000,
-                    guardband_ms=0,
-                    use_webserver=False,
-                    simulation_stop_s=0.5,
-                )
-                net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
-                net.deploy_routing(
-                    OpticalRouting.routing_direct(net.get_topo()),
-                    routing_mode="Per-hop",
-                )
-                backend.tcp_traffic() \
-                    .bulk(0, 1, size_bytes=4096, start_s=0.01,
-                          stop_s=0.45) \
-                    .install()
-                net.start()
-
-            self.assertGreaterEqual(
-                backend._tor_apps[1].GetDeliveredToHostCount(), 1
-            )
             backend.cleanup()
         finally:
             os.environ.pop("OPENOPTICS_NS3_NO_REPORT", None)

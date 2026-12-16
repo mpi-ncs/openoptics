@@ -11,8 +11,9 @@
 Drives a local ns-3 simulation via its Python bindings. The OpenOptics
 contrib module under ``src/`` is linked in at ``openoptics-install-ns3``
 time; this file builds the ns-3 topology, dispatches OpenOptics
-``TableEntry`` objects to C++ calls on :class:`ns3::openoptics::OcsApp`
-and :class:`TorApp`, and runs the simulator.
+``TableEntry`` objects to C++ calls on
+:class:`ns3::openoptics::OpticalSwitch` and :class:`TorSwitch`, and runs the
+simulator.
 
 ns-3 is imported lazily inside :meth:`setup` so ``create_backend("ns3")``
 can raise a clear ``RuntimeError`` when ``NS3_DIR`` / the bindings aren't
@@ -34,6 +35,7 @@ from openoptics.backends.base import (
     SwitchHandle,
     TableEntry,
     warn_if_overhead_exhausts_slice,
+    warn_if_static_with_guardband,
 )
 from openoptics.backends.ns3.install import env_config_path
 from openoptics.backends.ns3.traffic import (
@@ -104,13 +106,17 @@ _IGNORED_TABLES = {
 }
 
 
-def ocs_port_index(tor_id: int, link_id: int, nb_node: int) -> int:
-    """Flat OCS port index for (tor_id, link_id).
+# Shared packet memory per ToR: 64 MB, as on a Tofino 2.
+DEFAULT_CQ_BUFFER_BYTES = 64_000_000
 
-    Matches Toolbox's port-major encoding ``port_id * nb_node + node_id``
-    (see :meth:`BaseNetwork.cal_node_port_to_ocs_port`).
-    """
-    return link_id * nb_node + tor_id
+_HOST_MTU_BYTES = 1500
+_UDP_IP_HEADER_BYTES = 28
+
+
+def _positive_int(name: str, value) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
 
 
 class Ns3Backend(BackendBase):
@@ -134,11 +140,11 @@ class Ns3Backend(BackendBase):
             "link_delay_us",           # shorthand default for host_link_delay_us + ocs_link_delay_us
             "host_link_delay_us",      # propagation delay on host<->ToR p2p links
             "ocs_link_delay_us",       # propagation delay on ToR<->OCS p2p links
-            "cq_buffer_bytes",         # total byte buffer limit per ToR calendar queue
+            "cq_buffer_bytes",         # packet memory per ToR, shared by all its output ports
             "simulation_stop_s",       # max simulated seconds before run() returns
-            "snapshot_interval_us",    # dashboard sampling cadence (default = time_slice_duration_us)
+            "snapshot_interval_us",    # dashboard sampling cadence, >= 1 (default = time_slice_duration_us)
             "verify_sr_cur_node",      # opt-in P4-style verify_desired_node for source-routed hops
-            "admission_control",       # per-hop ADM: walk (dst, arrival_ts+offset) until AdmCheck passes; no-op for source routing (warns)
+            "admission_control",       # per-hop: skip to a later slice's entry when this one is full; no-op for source routing (warns)
         }
 
     def __init__(self) -> None:
@@ -169,7 +175,7 @@ class Ns3Backend(BackendBase):
         self._nb_time_slices: int = 0
         self._slice_duration_us: int = 0
         self._snapshot_interval_us: int = 0
-        self._cq_buffer_bytes: int = 1_048_576
+        self._cq_buffer_bytes: int = DEFAULT_CQ_BUFFER_BYTES
         self._simulation_stop_s: float = 2.0
         self._last_sim_time_s: float = 0.0
         self._host_link_delay_us: int = 1
@@ -180,8 +186,11 @@ class Ns3Backend(BackendBase):
         self._host_nodes: list = []
         self._tor_nodes: list = []
         self._ocs_node = None
-        self._ocs_app = None                          # openoptics::OcsApp
-        self._tor_apps: Dict[int, object] = {}        # tor_id -> openoptics::TorApp
+        self._optical_switch = None                   # openoptics::OpticalSwitch
+        self._tor_switches: Dict[int, object] = {}    # tor_id -> openoptics::TorSwitch
+        self._uplink_rate = None                      # ns3::DataRate
+        # See _route_limit(); None after the source routes change.
+        self._cached_route_limit: Optional[Tuple[int, int]] = None
         self._host_iface_addrs: List[str] = []        # "10.0.{i}.1" per host
         self._ip_to_tor: Dict[str, int] = {}
 
@@ -246,19 +255,18 @@ class Ns3Backend(BackendBase):
         self._nb_link = nb_link
         self._nb_time_slices = max(nb_time_slices, 1)
         self._slice_duration_us = int(time_slice_duration_us)
-        cq_buffer_bytes = backend_kwargs.get("cq_buffer_bytes", 1_048_576)
-        if not isinstance(cq_buffer_bytes, int) or isinstance(cq_buffer_bytes, bool):
-            raise ValueError("cq_buffer_bytes must be a positive integer")
-        if cq_buffer_bytes <= 0:
-            raise ValueError("cq_buffer_bytes must be a positive integer")
-        self._cq_buffer_bytes = cq_buffer_bytes
+        self._cq_buffer_bytes = _positive_int(
+            "cq_buffer_bytes",
+            backend_kwargs.get("cq_buffer_bytes", DEFAULT_CQ_BUFFER_BYTES),
+        )
         self._simulation_stop_s = float(
             backend_kwargs.get("simulation_stop_s", 2.0)
         )
         # Default dashboard sampling cadence is one snapshot per slice. Users
         # can override for sub-slice fidelity or coarser stress-run sampling.
-        self._snapshot_interval_us = int(
-            backend_kwargs.get("snapshot_interval_us", time_slice_duration_us)
+        self._snapshot_interval_us = _positive_int(
+            "snapshot_interval_us",
+            backend_kwargs.get("snapshot_interval_us", int(time_slice_duration_us)),
         )
 
         # Propagation delay: `link_delay_us` is the shorthand default for
@@ -271,22 +279,16 @@ class Ns3Backend(BackendBase):
             backend_kwargs.get("ocs_link_delay_us", link_delay_us)
         )
         self._guardband_us = int(guardband_us)
-        warn_if_overhead_exhausts_slice(
-            guardband_us=self._guardband_us,
-            slice_duration_us=self._slice_duration_us,
-            link_delay_us=self._ocs_link_delay_us,
-            backend_name="ns3",
-        )
 
         # Opt-in P4-style `verify_desired_node` for source-routed hops.
         self._verify_sr_cur_node = bool(
             backend_kwargs.get("verify_sr_cur_node", False)
         )
 
-        # Per-hop admission control: when on, the ToR walks
-        # ``(dst, arrival_ts + offset)`` until AdmCheck passes (drops to
-        # ``m_dropAdmFail`` if none does). Per-hop only — see
-        # ``_apply_entry`` for the SR-mode warning.
+        # Per-hop admission control: when the slice a packet would use is
+        # full, the ToR tries the entries of later slices, and holds the
+        # packet for its normal slice if all of them are full too. Per-hop
+        # only — see ``_apply_entry`` for the source-routing warning.
         self._admission_control = bool(
             backend_kwargs.get("admission_control", False)
         )
@@ -304,12 +306,16 @@ class Ns3Backend(BackendBase):
             )
         self._ns = ns
 
+        # Before anything is built: with ``-W error`` the warnings raise, and
+        # ns-3 aborts if a retry hands out the same addresses again.
+        ocs_tor_link_bw_mbps = int(round(ocs_tor_link_bw_gbps * 1000))
+        self._uplink_rate = ns.DataRate(f"{ocs_tor_link_bw_mbps}Mbps")
+        self._warn_if_slice_too_short(self._nb_time_slices)
+
         self._build_topology(
             nb_node=nb_node,
             nb_link=nb_link,
-            # ns-3's PointToPoint DataRate attribute and our TorApp
-            # byte-budget accounting both consume Mbps; convert once here.
-            ocs_tor_link_bw_mbps=int(round(ocs_tor_link_bw_gbps * 1000)),
+            ocs_tor_link_bw_mbps=ocs_tor_link_bw_mbps,
             tor_host_link_bw_mbps=int(round(tor_host_link_bw_gbps * 1000)),
             host_link_delay_us=self._host_link_delay_us,
             ocs_link_delay_us=self._ocs_link_delay_us,
@@ -320,6 +326,109 @@ class Ns3Backend(BackendBase):
         self._switch_handles["ocs"] = SwitchHandle("ocs", 0)
         for tor_id in range(nb_node):
             self._switch_handles[f"tor{tor_id}"] = SwitchHandle(f"tor{tor_id}", 0)
+
+    # ------------------------------------------------------------------
+    # Packets too big to cross the optical switch within one slice
+    # ------------------------------------------------------------------
+
+    def _largest_packet(self, sr_hops: int = 0, nb_time_slices: Optional[int] = None) -> int:
+        """Largest IP packet, up to the host MTU, that can ever cross the
+        optical switch on a source route of ``sr_hops`` hops (0: per-hop)."""
+        ns, oo = self._ns, self._ns.openoptics
+        clock = oo.SliceClock()
+        clock.SetSliceDuration(ns.MicroSeconds(self._slice_duration_us))
+        clock.SetGuardband(ns.MicroSeconds(self._guardband_us))
+        clock.SetNumSlices(nb_time_slices or self._nb_time_slices)
+        prop = ns.MicroSeconds(self._ocs_link_delay_us)
+        headers = oo.OpenOpticsHeader.kBytes
+        if sr_hops:
+            headers += oo.OpenOpticsSourceRouteHeader.BytesFor(sr_hops)
+
+        lo, hi = 0, _HOST_MTU_BYTES
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if clock.CanEverFit(oo.WireTime(self._uplink_rate, mid + headers), prop):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    def _route_limit(self) -> Tuple[int, int]:
+        """(longest source route in hops, largest IP packet it can carry)."""
+        if self._cached_route_limit is None:
+            hops = max(int(tor.GetLongestSourceRoute())
+                       for tor in self._tor_switches.values())
+            self._cached_route_limit = hops, self._largest_packet(hops)
+        return self._cached_route_limit
+
+    def _warn_if_slice_too_short(self, nb_time_slices: int) -> None:
+        largest = self._largest_packet(nb_time_slices=nb_time_slices)
+        if largest == _HOST_MTU_BYTES:
+            return
+        if self._guardband_us + self._ocs_link_delay_us >= self._slice_duration_us:
+            warn_if_overhead_exhausts_slice(
+                guardband_us=self._guardband_us,
+                slice_duration_us=self._slice_duration_us,
+                link_delay_us=self._ocs_link_delay_us,
+                backend_name="ns3",
+            )
+            return
+        warnings.warn(
+            f"[ns3] a full-size {_HOST_MTU_BYTES}-byte IP packet can never be "
+            f"sent within one time slice; the largest that can is {largest} "
+            f"bytes. Bigger packets will be dropped (TOO_BIG_FOR_SLICE). "
+            f"Increase time_slice_duration_us or ocs_tor_link_bw_gbps, or "
+            f"reduce guardband_us or ocs_link_delay_us.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+    def _warn_if_udp_packet_too_big(
+        self, src: int, dst: int, packet_size_bytes: int
+    ) -> None:
+        # Larger datagrams are split by the host into MTU-size IP packets.
+        ip_bytes = min(packet_size_bytes + _UDP_IP_HEADER_BYTES, _HOST_MTU_BYTES)
+        hops, largest = self._route_limit()
+        if ip_bytes > largest:
+            where = f" on a {hops}-hop source route, the longest loaded" if hops else ""
+            warnings.warn(
+                f"[ns3] UDP flow h{src} -> h{dst}: packet_size_bytes="
+                f"{packet_size_bytes} is too big to be sent within one time "
+                f"slice{where}. Such packets are dropped (TOO_BIG_FOR_SLICE). "
+                f"The largest that fits is {max(0, largest - _UDP_IP_HEADER_BYTES)}.",
+                RuntimeWarning,
+                stacklevel=4,
+            )
+
+    def set_nb_time_slices(self, nb_time_slices: int) -> None:
+        if self._ns is None:
+            raise RuntimeError("the ns-3 network is not running: create a new one")
+        # Initialized at time 0, in the run's first event.
+        if self._tor_switches[0].IsInitialized():
+            raise RuntimeError(
+                f"The number of time slices cannot change during an ns-3 "
+                f"simulation ({self._nb_time_slices} -> {nb_time_slices}). "
+                f"Deploy this topology before the run starts, or keep the "
+                f"number of slices the same."
+            )
+        # Everything that can raise (warnings can, with ``-W error``) comes
+        # before the first change.
+        warn_if_static_with_guardband(
+            nb_time_slices=nb_time_slices,
+            guardband_us=self._guardband_us,
+            slice_duration_us=self._slice_duration_us,
+        )
+        self._warn_if_slice_too_short(nb_time_slices)
+
+        self._nb_time_slices = nb_time_slices
+        self._optical_switch.SetNumSlices(nb_time_slices)
+        for tor in self._tor_switches.values():
+            tor.SetNumSlices(nb_time_slices)
+            # These name slices of the old schedule.
+            tor.ClearPerHop()
+            tor.ClearSourceRouting()
+            tor.ClearCalPortSliceToNode()
+        self._cached_route_limit = None
 
     def get_switch(self, name: str) -> SwitchHandle:
         return self._switch_handles[name]
@@ -347,7 +456,7 @@ class Ns3Backend(BackendBase):
         for entry in entries:
             if entry.is_default_action:
                 # OpenOptics' only default action is ocs_schedule.drop;
-                # OcsApp already drops on missing schedule entries, so
+                # OpticalSwitch already drops on missing schedule entries, so
                 # there's nothing to install here.
                 continue
             self._apply_entry(switch_name, entry)
@@ -360,11 +469,11 @@ class Ns3Backend(BackendBase):
         print_flag: bool = False,
     ) -> None:
         if switch_name == "ocs" and table == "ocs_schedule":
-            self._ocs_app.ClearSchedule()
+            self._optical_switch.ClearSchedule()
             return
         if switch_name.startswith("tor"):
             tor_id = int(switch_name[3:])
-            app = self._tor_apps[tor_id]
+            app = self._tor_switches[tor_id]
             if table == "per_hop_routing":
                 app.ClearPerHop()
             elif table == "ip_to_dst_node":
@@ -373,6 +482,7 @@ class Ns3Backend(BackendBase):
                 app.ClearArriveAtDst()
             elif table == "add_source_routing_entries":
                 app.ClearSourceRouting()
+                self._cached_route_limit = None
             elif table == "cal_port_slice_to_node":
                 app.ClearCalPortSliceToNode()
             # Other tables (e.g. verify_desired_node) aren't materialized.
@@ -420,6 +530,7 @@ class Ns3Backend(BackendBase):
         # Stats consumers like InstalledTraffic.stats() read from the
         # snapshot and don't need the simulator alive.
         self._flow_stats_records = self._snapshot_flow_stats()
+        self._route_limit()  # the report needs it, also after stop()
 
         self.print_report()
 
@@ -440,7 +551,7 @@ class Ns3Backend(BackendBase):
         per-drop-site break-down, and per-flow FlowMonitor stats.
         Suppressed when ``OPENOPTICS_NS3_NO_REPORT=1``.
         """
-        if self._ocs_app is None:
+        if self._optical_switch is None:
             return
         if os.environ.get("OPENOPTICS_NS3_NO_REPORT"):
             return
@@ -472,8 +583,9 @@ class Ns3Backend(BackendBase):
         )
         print(
             f"  Effective active window: {effective_us} us/slice "
-            f"(byte budget = slice - guardband - ocs_delay)"
+            f"(slice - guardband - ocs_delay)"
         )
+        print(f"  ToR buffer:              {self._cq_buffer_bytes} bytes each")
         if self._dashboard_attached:
             print(f"  Dashboard snapshot rate: every {self._snapshot_interval_us} us")
 
@@ -481,73 +593,44 @@ class Ns3Backend(BackendBase):
         rule("-")
         print(f"  Per-switch counters")
         rule("-")
-        hdr = (f"  {'switch':<8}{'from_host':>12}{'from_uplink':>13}"
-               f"{'forwarded':>12}{'delivered':>12}{'drops':>8}{'ovfl_drops':>12}")
-        print(hdr)
+        tor_columns = (
+            ("from_host",   "GetIngressFromHostCount"),
+            ("from_uplink", "GetIngressFromUplinkCount"),
+            ("forwarded",   "GetForwardedCount"),
+            ("delivered",   "GetDeliveredToHostCount"),
+            ("drops",       "GetDropCount"),
+            ("queued",      "GetTotalQueueDepth"),
+            ("held",        "GetHeldCount"),
+        )
 
-        ocs_fwd = int(self._ocs_app.GetForwardCount())
-        ocs_drop = int(self._ocs_app.GetDropCount())
-        print(f"  {'ocs':<8}{'-':>12}{'-':>13}"
-              f"{ocs_fwd:>12}{'-':>12}{ocs_drop:>8}{'-':>12}")
+        def row(name, cells):
+            print(f"  {name:<8}" + "".join(f"{c:>12}" for c in cells))
 
-        total_from_host = 0
-        total_delivered = 0
-        total_drops = ocs_drop
-        total_ovfl = 0
-        for tor_id in sorted(self._tor_apps):
-            a = self._tor_apps[tor_id]
-            from_host = int(a.GetIngressFromHostCount())
-            from_uplink = int(a.GetIngressFromUplinkCount())
-            fwd = int(a.GetForwardedCount())
-            delivered = int(a.GetDeliveredToHostCount())
-            drops = int(a.GetDropCount())
-            ovfl = int(a.GetSliceOverflowDrops())
-            total_from_host += from_host
-            total_delivered += delivered
-            total_drops += drops
-            total_ovfl += ovfl
-            print(f"  {f'tor{tor_id}':<8}{from_host:>12}{from_uplink:>13}"
-                  f"{fwd:>12}{delivered:>12}{drops:>8}{ovfl:>12}")
-        print(f"  {'total':<8}{total_from_host:>12}{'-':>13}"
-              f"{'-':>12}{total_delivered:>12}{total_drops:>8}{total_ovfl:>12}")
-        if total_ovfl:
-            print(f"  (ovfl_drops = packets rejected by per-slice byte "
-                  f"budget; indicates saturated uplinks)")
+        row("switch", [title for title, _ in tor_columns])
+        row("ocs", ["-", "-", int(self._optical_switch.GetForwardCount()), "-",
+                    int(self._optical_switch.GetDropCount()), "-", "-"])
+        totals = [0] * len(tor_columns)
+        for tor_id, tor in sorted(self._tor_switches.items()):
+            values = [int(getattr(tor, getter)()) for _, getter in tor_columns]
+            totals = [t + v for t, v in zip(totals, values)]
+            row(f"tor{tor_id}", values)
+        row("all tors", totals)
+        if totals[-1]:
+            print("  (held = times a packet was still queued when its slice ended;")
+            print("   it is sent in a later cycle, not lost)")
 
-        # ---- Per-drop-site break-down (only non-zero, totalled) ----
-        if total_drops:
-            # Order matches openoptics-tor-app.cc; see GetDrop*() getters.
-            site_getters = (
-                ("FromHostNoIp",      "GetDropFromHostNoIp"),
-                ("FromUplinkParse",   "GetDropFromUplinkParse"),
-                ("FromUplinkProtocol","GetDropFromUplinkProtocol"),
-                ("PerHopMissed",      "GetDropPerHopMissed"),
-                ("PerHopSentinel",    "GetDropPerHopSentinel"),
-                ("ForwardPort",       "GetDropForwardPort"),
-                ("ForwardCq",         "GetDropForwardCq"),
-                ("ForwardSendFail",   "GetDropForwardSendFail"),
-                ("ResolveRandom",     "GetDropResolveRandom"),
-                ("ResolveNode",       "GetDropResolveNode"),
-                ("ResolveFallthrough","GetDropResolveFallthrough"),
-                ("SrEmpty",           "GetDropSrEmpty"),
-                ("SrIngressBadCur",   "GetDropSrIngressBadCur"),
-                ("SrUplinkSize",      "GetDropSrUplinkSize"),
-                ("SrEndNotDst",       "GetDropSrEndNotDst"),
-                ("SrTransitBadCur",   "GetDropSrTransitBadCur"),
-                ("AdmFail",           "GetDropAdmFail"),
-            )
-            site_totals = []
-            for label, fn_name in site_getters:
-                total = 0
-                for tor_id in sorted(self._tor_apps):
-                    total += int(getattr(self._tor_apps[tor_id], fn_name)())
-                if total:
-                    site_totals.append((label, total))
-            if site_totals:
-                site_totals.sort(key=lambda t: -t[1])
-                print(f"  drop reasons (totalled across all ToRs):")
-                for label, total in site_totals:
-                    print(f"    {label:<22}{total:>10}")
+        drops = self.get_drop_reasons()
+        if drops:
+            print("  drop reasons (all switches):")
+            for reason, count in sorted(drops.items(), key=lambda t: -t[1]):
+                print(f"    {reason:<22}{count:>10}")
+        if drops.get("TOO_BIG_FOR_SLICE"):
+            print(f"  WARNING: {drops['TOO_BIG_FOR_SLICE']} packets were too big to "
+                  f"be sent within one time slice.")
+            hops, largest = self._route_limit()
+            where = f" on the longest source route ({hops} hops)" if hops else ""
+            print(f"           The largest IP packet that fits is {largest} "
+                  f"bytes{where}.")
 
         # ---- Flow-level end-to-end ----
         if not self._flow_stats_records:
@@ -570,15 +653,15 @@ class Ns3Backend(BackendBase):
         verbose = len(self._flow_stats_records) <= detail_max
 
         n_flows = 0
-        sum_tx = sum_rx = sum_lost = 0
+        sum_tx = sum_rx = sum_undelivered = 0
         for flow_id, stats in self._flow_stats_records:
             n_flows += 1
             sum_tx += stats.tx_packets
             sum_rx += stats.rx_packets
-            sum_lost += stats.lost_packets
+            sum_undelivered += stats.undelivered_packets
             if not verbose:
                 continue
-            loss_pct = (stats.lost_packets / stats.tx_packets * 100.0) if stats.tx_packets else 0.0
+            loss_pct = (stats.undelivered_packets / stats.tx_packets * 100.0) if stats.tx_packets else 0.0
             print(
                 f"  Flow {flow_id}  "
                 f"{stats.src_ip}:{stats.src_port} -> "
@@ -587,9 +670,15 @@ class Ns3Backend(BackendBase):
             )
             print(
                 f"    tx={stats.tx_packets}  rx={stats.rx_packets}  "
-                f"lost={stats.lost_packets} ({loss_pct:.1f}%)  "
+                f"undelivered={stats.undelivered_packets} ({loss_pct:.1f}%)  "
                 f"tx_bytes={stats.tx_bytes}  rx_bytes={stats.rx_bytes}"
             )
+            if stats.switch_drops:
+                reasons = "  ".join(
+                    f"{reason}={count}"
+                    for reason, count in sorted(stats.switch_drops.items())
+                )
+                print(f"    dropped by switches: {reasons}")
             if stats.rx_packets > 0:
                 jitter_str = (
                     f"jitter_avg={stats.jitter_avg_s * 1e3:.3f} ms"
@@ -621,27 +710,56 @@ class Ns3Backend(BackendBase):
         if n_flows == 0:
             print("  (no flows observed — no traffic installed?)")
         else:
-            overall_loss = (sum_lost / sum_tx * 100.0) if sum_tx else 0.0
+            overall_loss = (sum_undelivered / sum_tx * 100.0) if sum_tx else 0.0
             rule("-")
             print(
-                f"  Totals:  tx={sum_tx}  rx={sum_rx}  lost={sum_lost} "
+                f"  Totals:  tx={sum_tx}  rx={sum_rx}  undelivered={sum_undelivered} "
                 f"({overall_loss:.1f}%)  flows={n_flows}"
             )
+            if sum_undelivered:
+                print("  (undelivered = dropped, or still queued when the run ended)")
         rule("=")
         print()
 
+    def get_drop_reasons(self) -> Dict[str, int]:
+        """Packets dropped by the ToRs and the optical switch, by reason.
+
+        Counts wire packets, so one fragmented IP packet can count several
+        times. Reasons with no drops are left out.
+        """
+        totals: Dict[str, int] = {}
+        if self._optical_switch is None:
+            return totals
+        switches = [self._optical_switch, *self._tor_switches.values()]
+        for name in self._drop_reason_names:
+            count = sum(int(sw.GetDrops(name)) for sw in switches)
+            if count:
+                totals[name] = count
+        return totals
+
+    def _flow_drops(self) -> Dict[Tuple[str, str, int, int, int], Dict[str, int]]:
+        """Switch drops by (src_ip, dst_ip, src_port, dst_port, protocol)."""
+        flows: Dict[Tuple[str, str, int, int, int], Dict[str, int]] = {}
+        for sw in [self._optical_switch, *self._tor_switches.values()]:
+            for d in sw.GetFlowDrops():
+                key = (str(d.src_ip), str(d.dst_ip), int(d.src_port),
+                       int(d.dst_port), int(d.protocol))
+                reasons = flows.setdefault(key, {})
+                reason = str(d.reason)
+                reasons[reason] = reasons.get(reason, 0) + int(d.count)
+        return flows
+
     def setup_dashboard(self, service) -> None:
-        """Wire each app's snapshot listener to an Ns3MetricSink so live
+        """Wire each switch's snapshot listener to an Ns3MetricSink so live
         telemetry flows into the dashboard.
 
         cppyy's ``MakeCallback`` doesn't accept Python callables; the
         ``SetSnapshotListener`` ``std::function`` setter does, since cppyy
-        converts bound methods transparently. The ns-3-native ``"Snapshot"``
-        trace source still fires alongside the listener.
+        converts bound methods transparently.
         """
         # No-op if setup() never ran. Shouldn't happen via Toolbox, which
         # always calls setup_dashboard after deploy_topo has run setup().
-        if self._ns is None or self._ocs_app is None:
+        if self._ns is None or self._optical_switch is None:
             return
 
         from openoptics.dashboard.collectors import Ns3MetricSink
@@ -658,15 +776,15 @@ class Ns3Backend(BackendBase):
         # ourselves or the C++ listener fires into a GC'd callable.
         self._ocs_listener = sink.on_ocs_snapshot
         self._tor_listeners = {
-            tor_id: sink.on_tor_snapshot for tor_id in self._tor_apps
+            tor_id: sink.on_tor_snapshot for tor_id in self._tor_switches
         }
 
-        self._ocs_app.SetSnapshotListener(self._ocs_listener)
-        self._ocs_app.ScheduleSnapshots(interval)
+        self._optical_switch.SetSnapshotListener(self._ocs_listener)
+        self._optical_switch.ScheduleSnapshots(interval)
 
-        for tor_id, app in self._tor_apps.items():
-            app.SetSnapshotListener(self._tor_listeners[tor_id])
-            app.ScheduleSnapshots(interval)
+        for tor_id, tor in self._tor_switches.items():
+            tor.SetSnapshotListener(self._tor_listeners[tor_id])
+            tor.ScheduleSnapshots(interval)
 
         self._dashboard_attached = True
 
@@ -813,6 +931,7 @@ class Ns3Backend(BackendBase):
             factory = "ns3::TcpSocketFactory"
         elif protocol_name == "udp":
             factory = "ns3::UdpSocketFactory"
+            self._warn_if_udp_packet_too_big(src, dst, int(packet_size_bytes))
         else:
             raise ValueError("protocol must be 'tcp' or 'udp'")
 
@@ -886,6 +1005,7 @@ class Ns3Backend(BackendBase):
         if ns is None:
             raise RuntimeError("traffic installer called before setup()")
         self._validate_traffic_endpoints(src, dst)
+        self._warn_if_udp_packet_too_big(src, dst, int(packet_size_bytes))
 
         server = (
             ns.UdpEchoServerHelper(port)
@@ -1001,6 +1121,8 @@ class Ns3Backend(BackendBase):
                     {6: "tcp", 17: "udp"}.get(proto_num, str(proto_num)),
                 )
 
+        drops = self._flow_drops() if self._optical_switch is not None else {}
+        proto_numbers = {"tcp": 6, "udp": 17}
         records: List[Tuple[int, FlowStats]] = []
         flow_stats_root = root.find("FlowStats")
         if flow_stats_root is None:
@@ -1049,6 +1171,10 @@ class Ns3Backend(BackendBase):
                 jitter_avg_s=jitter_avg,
                 fct_s=fct_s,
                 throughput_bps=throughput_bps,
+                switch_drops=drops.get(
+                    (src_ip, dst_ip, src_port, dst_port,
+                     proto_numbers.get(proto) or int(proto or 0)), {}
+                ),
             )
             records.append((flow_id, fs))
             if proto:
@@ -1115,17 +1241,10 @@ class Ns3Backend(BackendBase):
         self._tor_nodes = [tor_container.Get(i) for i in range(nb_node)]
         self._ocs_node = ocs_container.Get(0)
 
-        # ---- Internet stack (hosts + host-facing ToR interface only) ----
+        # ---- Internet stack: hosts only ---------------------------------
+        # A ToR must be the only sender on its devices, so it has no IP stack.
         internet = ns.InternetStackHelper()
         internet.Install(host_container)
-        internet.Install(tor_container)
-
-        # Disable IP forwarding on ToRs — we route at L2 via TorApp's
-        # promiscuous handler; the IP layer must not relay packets itself.
-        for tor in self._tor_nodes:
-            tor.GetObject[ns.Ipv4]().SetAttribute(
-                "IpForward", ns.BooleanValue(False)
-            )
 
         # ---- OCS <-> ToR uplinks (no IPs on either side) ----------------
         p2p_uplink = ns.PointToPointHelper()
@@ -1136,7 +1255,7 @@ class Ns3Backend(BackendBase):
             "Delay", ns.TimeValue(ns.MicroSeconds(ocs_link_delay_us))
         )
 
-        # Collect devices per ToR for OcsApp port registration.
+        # Collect devices per ToR for OpticalSwitch port registration.
         ocs_devices = []                                # OCS-side of each uplink
         tor_uplink_devices: Dict[int, list] = {i: [] for i in range(nb_node)}
 
@@ -1171,10 +1290,11 @@ class Ns3Backend(BackendBase):
                 ns.Ipv4Address(f"10.0.{tor_id}.0"),
                 ns.Ipv4Mask("255.255.255.0"),
             )
-            ifaces = addr.Assign(devs)
-            # ifaces.GetAddress(0) belongs to host, GetAddress(1) to ToR
+            # Only the host end has an address. The gateway is symbolic: on a
+            # point-to-point link, whatever the host sends reaches the ToR.
+            ifaces = addr.Assign(ns.NetDeviceContainer(devs.Get(0)))
             host_ip = str(ifaces.GetAddress(0))
-            tor_ip = str(ifaces.GetAddress(1))
+            tor_ip = f"10.0.{tor_id}.2"
             self._host_iface_addrs.append(host_ip)
             self._ip_to_tor[host_ip] = tor_id
             tor_host_devices[tor_id] = devs.Get(1)
@@ -1184,53 +1304,44 @@ class Ns3Backend(BackendBase):
                 self._host_nodes[tor_id], tor_ip
             )
 
-        # ---- OcsApp ----------------------------------------------------
-        self._ocs_app = ns.CreateObject["ns3::openoptics::OcsApp"]()
-        self._ocs_node.AddApplication(self._ocs_app)
-        self._ocs_app.SetSliceDurationUs(self._slice_duration_us)
-        self._ocs_app.SetNumSlices(self._nb_time_slices)
-        # Dark window at the tail of each slice — packets arriving in it
-        # are dropped, matching real OCS reconfiguration behaviour.
-        self._ocs_app.SetGuardbandUs(self._guardband_us)
+        # ---- Optical switch --------------------------------------------
+        self._optical_switch = ns.CreateObject["ns3::openoptics::OpticalSwitch"]()
+        self._ocs_node.AggregateObject(self._optical_switch)
+        self._optical_switch.SetSliceDurationUs(self._slice_duration_us)
+        self._optical_switch.SetNumSlices(self._nb_time_slices)
+        # Dark window at the tail of each slice, while the circuits change.
+        self._optical_switch.SetGuardbandUs(self._guardband_us)
         for dev in ocs_devices:
-            self._ocs_app.AddPort(dev)
-        # Start immediately so RegisterProtocolHandler fires before traffic.
-        self._ocs_app.SetStartTime(ns.Seconds(0.0))
+            self._optical_switch.AddPort(dev)
 
-        # Map (tor_id, link_id) -> flat OCS port index. ocs_devices were
-        # appended above in matching port-major order.
-        self._ocs_port_of = lambda tor_id, link_id: ocs_port_index(
-            tor_id, link_id, nb_node
-        )
-
-        # ---- TorApp ----------------------------------------------------
-        uplink_rate_bps = int(ocs_tor_link_bw_mbps) * 1_000_000
+        # ---- ToR switches ----------------------------------------------
         for tor_id in range(nb_node):
-            app = ns.CreateObject["ns3::openoptics::TorApp"]()
-            self._tor_nodes[tor_id].AddApplication(app)
-            app.SetTorId(tor_id)
-            app.SetSliceDurationUs(self._slice_duration_us)
-            app.SetNumSlices(self._nb_time_slices)
-            app.SetCalendarQueueBufferCapacityBytes(self._cq_buffer_bytes)
-            app.SetHostDevice(tor_host_devices[tor_id])
+            tor = ns.CreateObject["ns3::openoptics::TorSwitch"]()
+            self._tor_nodes[tor_id].AggregateObject(tor)
+            tor.SetTorId(tor_id)
+            tor.SetSliceDurationUs(self._slice_duration_us)
+            tor.SetNumSlices(self._nb_time_slices)
+            tor.SetGuardbandUs(self._guardband_us)
+            tor.SetUplinkPropagationDelayUs(ocs_link_delay_us)
+            tor.SetBufferBytes(self._cq_buffer_bytes)
+            tor.SetVerifySrCurNode(self._verify_sr_cur_node)
+            tor.SetAdmissionControl(self._admission_control)
+            tor.SetHostDevice(tor_host_devices[tor_id])
             for uplink_dev in tor_uplink_devices[tor_id]:
-                app.AddUplinkDevice(uplink_dev)
-            # Per-slice byte budget = link rate × (slice − guardband −
-            # ocs_delay). The ToR uses this to cap drainable bytes so the
-            # last byte arrives before the OCS goes dark.
-            app.SetUplinkLinkRateBps(uplink_rate_bps)
-            app.SetGuardbandUs(self._guardband_us)
-            app.SetUplinkPropagationDelayUs(ocs_link_delay_us)
-            app.SetVerifySrCurNode(self._verify_sr_cur_node)
-            app.SetAdmissionControl(self._admission_control)
-            app.SetStartTime(ns.Seconds(0.0))
-            self._tor_apps[tor_id] = app
+                tor.AddUplinkDevice(uplink_dev)
+            self._tor_switches[tor_id] = tor
+        self._drop_reason_names = [
+            str(n) for n in self._tor_switches[0].GetDropReasons()
+        ]
 
         # ---- FlowMonitor ----------------------------------------------
-        # Hosts are the only flow endpoints. ToRs have IP stacks but the
-        # L2 promiscuous handler consumes packets before IP sees them, so
-        # FlowMonitor on ToRs would record nothing.
+        # Hosts are the only nodes with an IP stack, so the only ones it can
+        # watch. By default it calls a packet lost after 10 s; a ToR may hold
+        # one for longer, so raise that past the end of the run.
         self._flow_helper = ns.FlowMonitorHelper()
+        self._flow_helper.SetMonitorAttribute(
+            "MaxPerHopDelay", ns.TimeValue(ns.Seconds(self._simulation_stop_s + 1.0))
+        )
         host_container = ns.NodeContainer()
         for h in self._host_nodes:
             host_container.Add(h)
@@ -1264,14 +1375,18 @@ class Ns3Backend(BackendBase):
             egress = int(entry.action_params["egress_port"])
             # Toolbox's port-major encoding matches _build_topology's
             # registration order, so values pass through unchanged.
-            self._ocs_app.AddScheduleEntry(ingress, slice_id, egress)
+            if not self._optical_switch.AddScheduleEntry(ingress, slice_id, egress):
+                raise ValueError(
+                    f"optical switch port {egress} would be connected to two "
+                    f"inputs in slice {slice_id} (the second is port {ingress})"
+                )
             return
 
         if switch_name.startswith("tor") and table == "ip_to_dst_node":
             tor_id = int(switch_name[3:])
             ip = str(entry.match_keys["ip"])
             dst_node = int(entry.action_params["dst_node"])
-            self._tor_apps[tor_id].AddIpToDst(ip, dst_node)
+            self._tor_switches[tor_id].AddIpToDst(ip, dst_node)
             return
 
         if switch_name.startswith("tor") and table == "per_hop_routing":
@@ -1281,7 +1396,7 @@ class Ns3Backend(BackendBase):
             cur_node = int(entry.action_params.get("cur_node", tor_id))
             send_ts = int(entry.action_params["send_ts"])
             send_port = int(entry.action_params["send_port"])
-            self._tor_apps[tor_id].AddPerHopEntry(
+            self._tor_switches[tor_id].AddPerHopEntry(
                 dst, arrival_ts, cur_node, send_ts, send_port
             )
             return
@@ -1292,7 +1407,7 @@ class Ns3Backend(BackendBase):
             # is matched against OpenOpticsHeader.dst_node in the data plane.
             dst_node = int(entry.match_keys["tor_id"])
             host_port = int(entry.action_params["host_port"])
-            self._tor_apps[tor_id].AddArriveAtDst(dst_node, host_port)
+            self._tor_switches[tor_id].AddArriveAtDst(dst_node, host_port)
             return
 
         if (switch_name.startswith("tor")
@@ -1302,7 +1417,7 @@ class Ns3Backend(BackendBase):
             arrival_ts = int(entry.match_keys["arrival_ts"])
             send_port = int(entry.action_params["send_port"])
             send_ts = int(entry.action_params["send_ts"])
-            self._tor_apps[tor_id].AddCalPortSliceToNode(
+            self._tor_switches[tor_id].AddCalPortSliceToNode(
                 dst, arrival_ts, send_port, send_ts
             )
             return
@@ -1313,9 +1428,9 @@ class Ns3Backend(BackendBase):
                 warnings.warn(
                     "[ns3 backend] admission_control=True is a no-op for "
                     "source-routed traffic — ADM only gates the per-hop "
-                    "forwarding path (HandleRoutedPacket). Set "
-                    "routing_mode=\"Per-hop\" if you want byte-budget "
-                    "admission, or drop admission_control to silence this "
+                    "forwarding path. Set "
+                    "routing_mode=\"Per-hop\" if you want "
+                    "admission control, or drop admission_control to silence this "
                     "warning.",
                     RuntimeWarning,
                     stacklevel=2,
@@ -1325,6 +1440,7 @@ class Ns3Backend(BackendBase):
             dst = int(entry.match_keys["dst"])
             arrival_ts = int(entry.match_keys["arrival_ts"])
             hops_raw = entry.action_params["hops"]
+            self._cached_route_limit = None
             # Explicit std::vector<Hop> — cppyy can convert Python lists
             # of struct-typed items, but spelling the type out makes the
             # wire format obvious.
@@ -1339,7 +1455,7 @@ class Ns3Backend(BackendBase):
                 h.send_ts = int(send_ts)
                 h.send_port_or_node = int(send_port_or_node)
                 hop_vec.push_back(h)
-            self._tor_apps[tor_id].AddSourceRoutingEntry(
+            self._tor_switches[tor_id].AddSourceRoutingEntry(
                 dst, arrival_ts, hop_vec
             )
             return

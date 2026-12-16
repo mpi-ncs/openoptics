@@ -449,6 +449,7 @@ def _run_child(scenario_index: int, flow_size_bytes: int) -> dict:
 
 def _run_sweep() -> int:
     results = {scenario.label: _empty_result() for scenario in SCENARIOS}
+    failed = []
     for size in FLOW_SIZE_BYTES:
         for scenario_index, scenario in enumerate(SCENARIOS):
             print(
@@ -461,6 +462,7 @@ def _run_sweep() -> int:
                 _append_result(results[scenario.label], data)
             except Exception as exc:
                 print(f"[tcp-circle]   failed: {exc}", flush=True)
+                failed.append(f"{scenario.label}, {_format_size(size)}")
 
     summary_rows = _summary_rows(results)
     _print_summary(summary_rows)
@@ -474,6 +476,10 @@ def _run_sweep() -> int:
     print(f"  wrote {SUMMARY_CSV_PATH} (average FCT by architecture/size)")
     if plot_path is not None:
         print(f"  wrote {plot_path} (flow size vs average FCT)")
+    if failed:
+        print(f"  {len(failed)} case(s) failed and are missing from the results: "
+              + "; ".join(failed), file=sys.stderr)
+        return 1
     return 0
 
 

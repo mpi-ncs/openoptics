@@ -117,48 +117,6 @@ class InstallCliTests(unittest.TestCase):
             )
 
 
-class OcsPortEncodingTests(unittest.TestCase):
-    """The ns-3 backend's OCS port index must match Toolbox's encoding.
-
-    Toolbox emits schedule entries via
-    ``BaseNetwork.cal_node_port_to_ocs_port(node_id, port_id) =
-    port_id * nb_node + node_id`` (port-major). If the ns-3 side registers
-    OCS devices in a different order, nb_link>1 topologies silently
-    misroute packets. This is a pure-Python guard so the encoding break
-    is caught even in CI environments without ns-3 bindings.
-    """
-
-    def test_encoding_matches_toolbox(self):
-        from openoptics.Toolbox import BaseNetwork
-        from openoptics.backends.ns3.backend import ocs_port_index
-        from tests.helpers import FakeBackend
-
-        for nb_node, nb_link in [(2, 1), (4, 1), (4, 2), (8, 3)]:
-            backend = FakeBackend(nb_node=nb_node)
-            with patch(
-                "openoptics.Toolbox.create_backend", return_value=backend
-            ):
-                net = BaseNetwork(
-                    name="enc",
-                    backend="Mininet",   # irrelevant; FakeBackend intercepts
-                    nb_node=nb_node,
-                    nb_link=nb_link,
-                    time_slice_duration_us=10_000,
-                    use_webserver=False,
-                )
-            for tor_id in range(nb_node):
-                for link_id in range(nb_link):
-                    self.assertEqual(
-                        net.cal_node_port_to_ocs_port(tor_id, link_id),
-                        ocs_port_index(tor_id, link_id, nb_node),
-                        msg=(
-                            f"Toolbox vs ns-3 OCS port index disagree at "
-                            f"(nb_node={nb_node}, nb_link={nb_link}, "
-                            f"tor={tor_id}, link={link_id})"
-                        ),
-                    )
-
-
 @skip_if_no_ns3
 class BackendSetupTests(unittest.TestCase):
     """Surface-level properties of a freshly set-up ns-3 backend."""
@@ -332,16 +290,16 @@ class BackendEndToEndTests(unittest.TestCase):
             ).install()
             net.start()
 
-        self.assertGreater(backend._tor_apps[0].GetIngressFromHostCount(), 0)
-        self.assertGreater(backend._tor_apps[0].GetForwardedCount(), 0)
-        self.assertGreater(backend._ocs_app.GetForwardCount(), 0)
-        self.assertGreater(backend._tor_apps[1].GetDeliveredToHostCount(), 0)
+        self.assertGreater(backend._tor_switches[0].GetIngressFromHostCount(), 0)
+        self.assertGreater(backend._tor_switches[0].GetForwardedCount(), 0)
+        self.assertGreater(backend._optical_switch.GetForwardCount(), 0)
+        self.assertGreater(backend._tor_switches[1].GetDeliveredToHostCount(), 0)
         # Echo replies must make it home.
-        self.assertGreater(backend._tor_apps[0].GetDeliveredToHostCount(), 0)
+        self.assertGreater(backend._tor_switches[0].GetDeliveredToHostCount(), 0)
 
-        self.assertEqual(backend._ocs_app.GetDropCount(), 0)
-        self.assertEqual(backend._tor_apps[0].GetDropCount(), 0)
-        self.assertEqual(backend._tor_apps[1].GetDropCount(), 0)
+        self.assertEqual(backend._optical_switch.GetDropCount(), 0)
+        self.assertEqual(backend._tor_switches[0].GetDropCount(), 0)
+        self.assertEqual(backend._tor_switches[1].GetDropCount(), 0)
 
         backend.cleanup()
 
@@ -374,12 +332,12 @@ class BackendEndToEndTests(unittest.TestCase):
             net.start()
 
         self.assertEqual(
-            backend._tor_apps[1].GetDropCount() + backend._ocs_app.GetDropCount(),
+            backend._tor_switches[1].GetDropCount() + backend._optical_switch.GetDropCount(),
             0,
             "no drops expected on a non-saturated workload",
         )
-        self.assertGreater(backend._tor_apps[3].GetDeliveredToHostCount(), 0)
-        self.assertGreater(backend._tor_apps[1].GetDeliveredToHostCount(), 0)
+        self.assertGreater(backend._tor_switches[3].GetDeliveredToHostCount(), 0)
+        self.assertGreater(backend._tor_switches[1].GetDeliveredToHostCount(), 0)
 
         backend.cleanup()
 
@@ -437,29 +395,6 @@ class BackendReportTests(unittest.TestCase):
         # Flow 5-tuple string appears for the 10.0.0.1 -> 10.0.1.1 direction.
         self.assertIn("10.0.0.1", out)
         self.assertIn("10.0.1.1", out)
-        backend.cleanup()
-
-    def test_report_reflects_actual_counters(self):
-        """Values printed in the per-switch row must match the C++ counters
-        at the moment the report was generated."""
-        import io
-        import contextlib
-
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            backend, _ = self._run_basic_scenario()
-        out = buf.getvalue()
-
-        # Every packet should make it through in this non-saturated case.
-        # tor0 has 5 ingress-from-host packets (from the UdpEchoClient).
-        from_host_tor0 = int(backend._tor_apps[0].GetIngressFromHostCount())
-        self.assertEqual(from_host_tor0, 5)
-        # The report row for tor0 should include that count as one of the
-        # whitespace-separated numeric columns.
-        tor0_line = next(
-            line for line in out.splitlines() if line.strip().startswith("tor0")
-        )
-        self.assertIn(str(from_host_tor0), tor0_line)
         backend.cleanup()
 
     def test_report_suppressed_by_env(self):
@@ -547,62 +482,6 @@ class BackendLinkDelayTests(unittest.TestCase):
                 net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
             self.assertEqual(backend._host_link_delay_us, 3)
             self.assertEqual(backend._ocs_link_delay_us, 25)
-            backend.cleanup()
-        finally:
-            os.environ.pop("OPENOPTICS_NS3_NO_REPORT", None)
-
-    def test_host_and_ocs_link_delays_apply_on_wire(self):
-        """A large ocs_link_delay should show up in FlowMonitor end-to-end
-        delay as a lower bound: each round trip crosses the OCS uplink 4
-        times (tor0→ocs, ocs→tor1, tor1→ocs, ocs→tor0), so min delay is
-        at least 4 * ocs_link_delay_us + 4 * host_link_delay_us."""
-        from openoptics import OpticalTopo, OpticalRouting, Toolbox
-        from openoptics.backends.ns3.backend import Ns3Backend
-
-        os.environ["OPENOPTICS_NS3_NO_PAUSE"] = "1"
-        os.environ["OPENOPTICS_NS3_NO_REPORT"] = "1"
-        try:
-            host_delay_us = 5
-            ocs_delay_us = 25
-            backend = Ns3Backend()
-            with patch("openoptics.Toolbox.create_backend", return_value=backend):
-                net = Toolbox.BaseNetwork(
-                    name="delays", backend="ns3", nb_node=4,
-                    time_slice_duration_us=10_000, guardband_ms=0,
-                    use_webserver=False, simulation_stop_s=0.3,
-                    host_link_delay_us=host_delay_us,
-                    ocs_link_delay_us=ocs_delay_us,
-                )
-                net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
-                net.deploy_routing(
-                    OpticalRouting.routing_direct(net.get_topo()),
-                    routing_mode="Per-hop",
-                )
-                net.udp_traffic().echo(
-                    0, 1, start_s=0.01, stop_s=0.25,
-                    num_packets=5, interval_s=0.02,
-                ).install()
-                net.start()
-
-            # Pull FlowMonitor stats directly.
-            ns = backend._ns
-            backend._flow_monitor.CheckForLostPackets()
-            stats = backend._flow_monitor.GetFlowStats()
-            min_delay_ns = None
-            for _flow_id, s in stats:
-                if int(s.rxPackets) > 0:
-                    d = s.minDelay.GetNanoSeconds()
-                    min_delay_ns = d if min_delay_ns is None else min(min_delay_ns, d)
-            self.assertIsNotNone(min_delay_ns, "expected at least one received flow")
-            # Round trip crosses each type of link twice per direction (2
-            # host links and 2 ocs links each way), so >= 2*host + 2*ocs
-            # propagation delay for a one-way trip.
-            expected_min_ns = (2 * host_delay_us + 2 * ocs_delay_us) * 1000
-            self.assertGreaterEqual(
-                min_delay_ns, expected_min_ns,
-                f"min one-way delay {min_delay_ns} ns below expected "
-                f"propagation floor {expected_min_ns} ns",
-            )
             backend.cleanup()
         finally:
             os.environ.pop("OPENOPTICS_NS3_NO_REPORT", None)

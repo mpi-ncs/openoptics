@@ -3,563 +3,537 @@
 #
 # License: Creative Commons NC BY SA 4.0
 #
-# ToR + CalendarQueue behaviour tests.
+# ToR switch tests. Each one targets a way the switch can go wrong; see
+# docs/design/ns3-switch-architecture.md.
+#
+# The default rig has 3 slices of 100 us, a 1 Gbps uplink and 1 us of
+# propagation. The default packet takes exactly 1000 ns to send, so one slice
+# carries 99 of them (100 us - 1 us).
 
 import os
+import random
+import struct
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import unittest
 
-from tests.ns3_helpers import skip_if_no_ns3, ns3_available
+from tests.ns3_helpers import ns3_available, skip_if_no_ns3
+from tests.ns3_rig import Rig, destroy, probe, wire_ns
+
+PACKET_NS = 1000          # wire_ns(111)
+PACKET_BYTES = 111 + 12   # as held in the buffer
+PER_SLICE = 99
 
 
 @skip_if_no_ns3
-class CalendarQueueTests(unittest.TestCase):
-    """Unit tests for the templated C++ CalendarQueue<T>."""
+class SliceClockTests(unittest.TestCase):
+    """3 slices of 100 us with 10 us of guardband."""
 
-    def test_enqueue_dequeue(self):
-        from ns import ns
-        cq = ns.openoptics.CalendarQueue["int"](4)
-        self.assertTrue(cq.Enqueue(2, 100, 7))
-        self.assertTrue(cq.Enqueue(2, 200, 7))
-        self.assertTrue(cq.Enqueue(2, 300, 7))
-        self.assertEqual(cq.Depth(2), 3)
-        self.assertEqual(cq.Depth(0), 0)
+    def setUp(self):
+        self.ns, _ = probe()
+        self.clock = self.ns.openoptics.SliceClock()
+        self.clock.SetSliceDuration(self.ns.MicroSeconds(100))
+        self.clock.SetNumSlices(3)
+        self.clock.SetGuardband(self.ns.MicroSeconds(10))
 
-    def test_no_packet_capacity_limit(self):
-        from ns import ns
-        cq = ns.openoptics.CalendarQueue["int"](1)
-        for i in range(20):
-            self.assertTrue(cq.Enqueue(0, i, 0))
-        self.assertEqual(cq.Depth(0), 20)
-        self.assertEqual(cq.GetDropCount(), 0)
+    def t(self, ns):
+        return self.ns.NanoSeconds(ns)
 
-    def test_out_of_range_slice(self):
-        from ns import ns
-        cq = ns.openoptics.CalendarQueue["int"](2)
-        self.assertFalse(cq.Enqueue(99, 42, 0))
-        self.assertEqual(cq.GetDropCount(), 1)
+    def test_fits_edges_to_the_nanosecond(self):
+        fits = lambda k, a, b: bool(self.clock.Fits(k, self.t(a), self.t(b)))
+        self.assertTrue(fits(1, 100_000, 190_000))
+        self.assertFalse(fits(1, 99_999, 190_000))
+        self.assertFalse(fits(1, 100_000, 190_001))
+
+    def test_fitting_another_slice_is_not_enough(self):
+        self.assertFalse(bool(self.clock.Fits(1, self.t(200_000), self.t(201_000))))
+
+    def test_slots_wrap_but_slice_numbers_do_not(self):
+        k = int(self.clock.IndexAt(self.t(700_000)))
+        self.assertEqual(k, 7)
+        self.assertEqual(int(self.clock.Slot(k)), 1)
+        # Slot 1 of the first cycle is not slot 1 of the third.
+        self.assertFalse(bool(self.clock.Fits(1, self.t(700_000), self.t(701_000))))
+
+    def test_arrival_slot_moves_on_when_nothing_can_be_launched(self):
+        slot = lambda ns: int(self.clock.ArrivalSlot(self.t(ns), self.t(1_000)))
+        self.assertEqual(slot(0), 0)
+        self.assertEqual(slot(88_999), 0)
+        self.assertEqual(slot(89_000), 1)   # + 1 us propagation = dark
+        self.assertEqual(slot(289_000), 0)  # wraps
+
+    def test_static_topology_without_guardband_never_closes(self):
+        self.clock.SetNumSlices(1)
+        self.assertTrue(bool(self.clock.IsGated()))
+        self.clock.SetGuardband(self.t(0))
+        self.assertFalse(bool(self.clock.IsGated()))
+        self.assertTrue(bool(self.clock.Fits(0, self.t(99_000), self.t(500_000))))
 
 
 @skip_if_no_ns3
-class TorAppBehaviourTests(unittest.TestCase):
-    """Hand-crafted table entries exercised against TorApp."""
+class SharedBufferTests(unittest.TestCase):
 
+    def make(self, capacity, ports):
+        ns, _ = probe()
+        buf = ns.openoptics.SharedBuffer()
+        buf.SetCapacity(capacity)
+        for _ in range(ports):
+            buf.AddPort()
+        return buf
+
+    def test_one_port_may_use_everything_but_the_other_guarantees(self):
+        buf = self.make(100_000, 3)
+        self.assertTrue(buf.Reserve(0, 100_000 - 2 * 4096))
+        self.assertFalse(buf.Reserve(0, 1))
+        for port in (1, 2):
+            self.assertTrue(buf.Reserve(port, 4096))
+            self.assertFalse(buf.Reserve(port, 1))
+        self.assertEqual(int(buf.Used()), 100_000)
+
+    def test_released_bytes_can_be_used_again(self):
+        buf = self.make(100_000, 1)
+        self.assertTrue(buf.Reserve(0, 100_000))
+        self.assertFalse(buf.Reserve(0, 500))
+        buf.Release(0, 500)
+        self.assertTrue(buf.Reserve(0, 500))
+        self.assertEqual(int(buf.Peak()), 100_000)
+
+    def test_never_exceeds_its_capacity(self):
+        for capacity in (10, 5_000, 20_000, 100_000):
+            buf, held, rng = self.make(capacity, 4), [], random.Random(capacity)
+            for _ in range(3_000):
+                if held and rng.random() < 0.4:
+                    buf.Release(*held.pop(rng.randrange(len(held))))
+                else:
+                    item = (rng.randrange(4), rng.randint(1, 3_000))
+                    if buf.Reserve(*item):
+                        held.append(item)
+                self.assertEqual(int(buf.Used()), sum(b for _, b in held))
+                self.assertLessEqual(int(buf.Used()), capacity)
+
+
+class RigTest(unittest.TestCase):
     def tearDown(self):
-        if ns3_available():
-            from ns import ns
-            ns.Simulator.Destroy()
+        destroy()
 
-    def _make_tor(self, tor_id=0, nb_slices=3, slice_us=10_000, nb_uplinks=1,
-                  cq_buffer_bytes=1_048_576):
-        """Build a node with TorApp + 1 host-facing + N uplink P2P devices.
-
-        Returns (ns, tor_app, host_peer_dev, [uplink_peer_devs]).
-        """
-        from ns import ns
-        tor_node = ns.CreateObject["ns3::Node"]()
-        internet = ns.InternetStackHelper()
-        internet.Install(tor_node)
-        tor_node.GetObject[ns.Ipv4]().SetAttribute(
-            "IpForward", ns.BooleanValue(False)
+    def assertBooksBalance(self, rig):
+        """Everything that came in is accounted for, once."""
+        tor = rig.tor
+        self.assertEqual(
+            int(tor.GetIngressFromHostCount()) + int(tor.GetIngressFromUplinkCount()),
+            int(tor.GetForwardedCount()) + int(tor.GetDeliveredToHostCount())
+            + int(tor.GetDropCount()) + int(tor.GetTotalQueueDepth()),
         )
 
-        app = ns.CreateObject["ns3::openoptics::TorApp"]()
-        tor_node.AddApplication(app)
-        app.SetTorId(tor_id)
-        app.SetSliceDurationUs(slice_us)
-        app.SetNumSlices(nb_slices)
-        app.SetCalendarQueueBufferCapacityBytes(cq_buffer_bytes)
-        # Default uplink rate matches the p2p link below (1 Gbps); tests
-        # that exercise admission rejection override this with a smaller
-        # value via app.SetUplinkLinkRateBps(...) after construction.
-        app.SetUplinkLinkRateBps(1_000_000_000)
-        app.SetStartTime(ns.Seconds(0.0))
-
-        p2p = ns.PointToPointHelper()
-        p2p.SetDeviceAttribute("DataRate", ns.StringValue("1Gbps"))
-        p2p.SetChannelAttribute("Delay", ns.TimeValue(ns.MicroSeconds(1)))
-
-        # Host-facing link
-        host_node = ns.CreateObject["ns3::Node"]()
-        internet.Install(host_node)
-        host_devs = p2p.Install(tor_node, host_node)
-        app.SetHostDevice(host_devs.Get(0))
-        addr = ns.Ipv4AddressHelper()
-        addr.SetBase(ns.Ipv4Address("10.9.0.0"), ns.Ipv4Mask("255.255.255.0"))
-        addr.Assign(host_devs)
-        host_peer = host_devs.Get(1)
-
-        # Uplinks (no IP)
-        uplink_peers = []
-        for _ in range(nb_uplinks):
-            peer_node = ns.CreateObject["ns3::Node"]()
-            devs = p2p.Install(tor_node, peer_node)
-            app.AddUplinkDevice(devs.Get(0))
-            uplink_peers.append(devs.Get(1))
-
-        return ns, app, host_peer, uplink_peers
-
-    def test_tor_delivers_at_destination(self):
-        """Uplink ingress with matching OpenOpticsHeader.dst_node → host."""
-        ns, app, host_peer, uplinks = self._make_tor(tor_id=0)
-        app.AddArriveAtDst(dst_node=0, host_port=0)
-
-        # Build a packet with OpenOpticsHeader(dst=0, ats=0).
-        pkt = ns.Create["ns3::Packet"](64)
-        hdr = ns.openoptics.OpenOpticsHeader(0, 0)
-        pkt.AddHeader(hdr)
-        uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        ns.Simulator.Stop(ns.MilliSeconds(1))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetIngressFromUplinkCount(), 1)
-        self.assertEqual(app.GetDeliveredToHostCount(), 1)
-        self.assertEqual(app.GetDropCount(), 0)
-
-    def test_tor_misses_drop(self):
-        """No routing table → drop."""
-        ns, app, host_peer, uplinks = self._make_tor(tor_id=0)
-
-        pkt = ns.Create["ns3::Packet"](64)
-        hdr = ns.openoptics.OpenOpticsHeader(99, 0)  # dst_node=99: no table
-        pkt.AddHeader(hdr)
-        uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-        ns.Simulator.Stop(ns.MilliSeconds(1))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetIngressFromUplinkCount(), 1)
-        self.assertEqual(app.GetDeliveredToHostCount(), 0)
-        self.assertEqual(app.GetDropCount(), 1)
-
-    def test_tor_defers_to_send_slice(self):
-        """Packet arrives in slice 0; entry says send_ts=2. CQ depth goes 0→1→0."""
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=3, slice_us=10_000, nb_uplinks=1,
-        )
-        # dst=1 reachable in slice 2 via uplink 0
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=2, send_port=0)
-
-        pkt = ns.Create["ns3::Packet"](64)
-        hdr = ns.openoptics.OpenOpticsHeader(1, 0)  # dst=1, arrival_ts=0
-        pkt.AddHeader(hdr)
-        # Arrive at t=0 (slice 0 active).
-        uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        # Run into slice 0 a bit — queue should have 1 packet at slot 2.
-        ns.Simulator.Stop(ns.MicroSeconds(500))
-        ns.Simulator.Run()
-        self.assertEqual(app.GetQueueDepth(2), 1)
-        self.assertEqual(app.GetForwardedCount(), 0)
-
-        # Run past the slice-2 boundary (>=20ms) → drain fires.
-        ns.Simulator.Stop(ns.MilliSeconds(25))
-        ns.Simulator.Run()
-        self.assertEqual(app.GetQueueDepth(2), 0)
-        self.assertEqual(app.GetForwardedCount(), 1)
-        self.assertEqual(app.GetDropCount(), 0)
-
-    def test_cq_buffer_drops_by_total_queued_bytes(self):
-        """The ToR calendar queue rejects when total buffered bytes exceed
-        the configured byte limit, independent of packet count."""
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=1,
-        )
-        payload_bytes = 1000
-        pkt_bytes = (
-            payload_bytes
-            + int(ns.openoptics.OpenOpticsHeader(1, 0).GetSerializedSize())
-        )
-        app.SetCalendarQueueBufferCapacityBytes(2 * pkt_bytes)
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=2, send_port=0)
-
-        for _ in range(3):
-            pkt = ns.Create["ns3::Packet"](payload_bytes)
-            hdr = ns.openoptics.OpenOpticsHeader(1, 0)
-            pkt.AddHeader(hdr)
-            uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        ns.Simulator.Stop(ns.MilliSeconds(1))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetTotalQueueDepth(), 2)
-        self.assertEqual(app.GetTotalQueueBytes(), 2 * pkt_bytes)
-        self.assertEqual(app.GetPeakQueueBytes(), 2 * pkt_bytes)
-        self.assertEqual(app.GetDropCount(), 1)
-        self.assertEqual(app.GetDropForwardCq(), 1)
-        self.assertEqual(app.GetCalendarQueueDrops(), 1)
-
-    def test_cq_buffer_limit_is_total_across_slices_and_uplinks(self):
-        """Bytes split across slices/uplinks share one ToR-level limit."""
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=2,
-        )
-        payload_bytes = 1000
-        pkt_bytes = (
-            payload_bytes
-            + int(ns.openoptics.OpenOpticsHeader(1, 0).GetSerializedSize())
-        )
-        app.SetCalendarQueueBufferCapacityBytes(4 * pkt_bytes)
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=2, send_port=0)
-        app.AddPerHopEntry(dst_node=2, arrival_ts=0, cur_node=0,
-                           send_ts=3, send_port=1)
-
-        def inject(dst):
-            pkt = ns.Create["ns3::Packet"](payload_bytes)
-            hdr = ns.openoptics.OpenOpticsHeader(dst, 0)
-            pkt.AddHeader(hdr)
-            uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        for dst in (1, 1, 2, 2):
-            inject(dst)
-
-        ns.Simulator.Stop(ns.MilliSeconds(1))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetDropCount(), 0)
-        self.assertEqual(app.GetQueueDepth(2), 2)
-        self.assertEqual(app.GetQueueDepth(3), 2)
-        self.assertEqual(app.GetTotalQueueBytes(), 4 * pkt_bytes)
-
-        inject(2)
-        ns.Simulator.Stop(ns.MilliSeconds(2))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetDropCount(), 1)
-        self.assertEqual(app.GetDropForwardCq(), 1)
-        self.assertEqual(app.GetTotalQueueDepth(), 4)
-        self.assertEqual(app.GetTotalQueueBytes(), 4 * pkt_bytes)
-
-    def test_slice_byte_budget_rejects_overflow(self):
-        """Per-slice byte-budget admission control: oversubscribed tors
-        record ovfl_drops instead of silently overflowing the link into
-        the next slice (where the OCS would misroute packets)."""
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=1,
-        )
-        # 20 Mbps link, 10 ms slice -> 25_000 bytes/slice.
-        # Pick an oversized packet count that clearly exceeds the budget.
-        app.SetUplinkLinkRateBps(20 * 1000 * 1000)
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=0)
-
-        # Budget = 25000 B. Inject 10 packets of 5000 B each on the uplink;
-        # ReceiveFromUplink re-stamps an 8-byte OpenOpticsHeader so each
-        # packet is 5008 B on the send path. 4 fit (20032 B); the 5th
-        # would cross 25000 B and gets rejected. Expect 4 forwarded, 6
-        # overflow drops.
-        for _ in range(10):
-            pkt = ns.Create["ns3::Packet"](5000)
-            hdr = ns.openoptics.OpenOpticsHeader(1, 0)
-            pkt.AddHeader(hdr)
-            uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        ns.Simulator.Stop(ns.MilliSeconds(5))
-        ns.Simulator.Run()
-        self.assertEqual(app.GetForwardedCount(), 4,
-                         "four 5008 B packets fit the 25000 B slice budget")
-        self.assertEqual(app.GetSliceOverflowDrops(), 6,
-                         "remaining 6 packets should be rejected")
-
-    def test_guardband_reduces_byte_budget(self):
-        """SetGuardbandUs(gb) shrinks the effective active window, which
-        directly shrinks the per-slice byte budget. With a 10 ms / 20 Mbps
-        slice, baseline budget is 25000 B; after gb=2 ms, budget is only
-        20000 B. Three 5008 B packets fit (15024 B); the 4th (20032 B)
-        would exceed the budget and must be rejected."""
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=1,
-        )
-        app.SetUplinkLinkRateBps(20 * 1000 * 1000)
-        app.SetGuardbandUs(2_000)   # 2 ms guardband -> effective 8000 us
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=0)
-
-        for _ in range(5):
-            pkt = ns.Create["ns3::Packet"](5000)
-            hdr = ns.openoptics.OpenOpticsHeader(1, 0)
-            pkt.AddHeader(hdr)
-            uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        ns.Simulator.Stop(ns.MilliSeconds(5))
-        ns.Simulator.Run()
-        self.assertEqual(app.GetForwardedCount(), 3,
-                         "3x5008=15024 B fit under 20000 B budget")
-        self.assertEqual(app.GetSliceOverflowDrops(), 2,
-                         "remaining 2 packets exceed the budget")
-
-    def test_uplink_prop_delay_reduces_byte_budget(self):
-        """SetUplinkPropagationDelayUs(p) also shrinks the effective
-        window. With a 10 ms / 20 Mbps slice and 1 ms prop, budget is
-        22500 B. Four 5008 B packets (20032 B) fit; the 5th (25040 B)
-        does not."""
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=1,
-        )
-        app.SetUplinkLinkRateBps(20 * 1000 * 1000)
-        app.SetUplinkPropagationDelayUs(1_000)  # -> effective 9000 us
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=0)
-
-        for _ in range(5):
-            pkt = ns.Create["ns3::Packet"](5000)
-            hdr = ns.openoptics.OpenOpticsHeader(1, 0)
-            pkt.AddHeader(hdr)
-            uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        ns.Simulator.Stop(ns.MilliSeconds(5))
-        ns.Simulator.Run()
-        self.assertEqual(app.GetForwardedCount(), 4)
-        self.assertEqual(app.GetSliceOverflowDrops(), 1)
-
-    def test_adm_mode_per_uplink_independent_admission(self):
-        """ADM-mode admission planning is per-(slot, uplink). With
-        nb_link=2 and queued bytes filling uplink 0's slot-2 capacity,
-        a flow targeting uplink 1's slot 2 must not be ADM-rejected.
-
-        Before the per-uplink m_cqBytesPerSlot fix, m_cqBytesPerSlice
-        was a single 1D vector summed across all uplinks; AdmCheck for
-        uplink 1 falsely saw uplink 0's queue depth and rejected.
-
-        Setup uses send_ts=2 (not current slice) so packets enqueue at
-        a future slot rather than taking the fast-path. The runtime
-        byte budget (m_bytesThisSlice) is not yet per-uplink — fixed
-        in subsequent steps and tracked separately."""
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=2,
-        )
-        app.SetUplinkLinkRateBps(20 * 1000 * 1000)  # 25_000 B / slice
-        app.SetAdmissionControl(True)
-        # Both dsts route to slot 2 (future slot) on different uplinks.
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=2, send_port=0)
-        app.AddPerHopEntry(dst_node=2, arrival_ts=0, cur_node=0,
-                           send_ts=2, send_port=1)
-
-        def inject(dst):
-            pkt = ns.Create["ns3::Packet"](5000)
-            hdr = ns.openoptics.OpenOpticsHeader(dst, 0)
-            pkt.AddHeader(hdr)
-            uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        # 4 dst=1 packets fill uplink-0's slot-2 queue to 20_032 B —
-        # just under the 25_000 B per-uplink budget.
-        for _ in range(4):
-            inject(dst=1)
-        # 1 dst=2 packet routes via uplink 1 at the same slot. Its
-        # uplink's slot-2 queue is empty; per-uplink AdmCheck must
-        # admit it.
-        inject(dst=2)
-
-        # Stop before slot-2 boundary (at t=20ms) so we measure ADM
-        # planning, not runtime drain.
-        ns.Simulator.Stop(ns.MilliSeconds(1))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetDropAdmFail(), 0,
-                         "uplink 1 must not be ADM-rejected by uplink "
-                         "0's queue depth at the same slot")
-
-    def test_byte_budget_resets_on_cycle_wrap(self):
-        """Regression guard for cross-cycle stale state in admission.
-
-        Originally written for the modulo-slice-id carryover bug in
-        m_bytesThisSlice (since deleted): a counter that never reset
-        for sparse same-slot flows. The runtime tracker is now
-        m_linkFreeAt — an absolute simulator timestamp that can't carry
-        stale state across cycles. This test still pins the property:
-        traffic flowing on the same slot id across multiple cycles
-        must not accumulate false rejections.
-
-        Setup: 20 Mbps link, 10 ms slice. Inject 3 packets of 5008 B
-        in cycle 0 mid-slice via the same-slice fast-path. Wait a full
-        cycle. Inject 3 more in cycle 1 mid-slice. All 6 should pass.
-
-        (With the historical m_bytesThisSlice carryover bug, cycle 1's
-        counter would have been pre-loaded with cycle 0's bytes and
-        the second + third cycle-1 packet would have been rejected.
-        With the linkFreeAt design, no such state survives the cycle
-        boundary, since linkFreeAt at end of cycle 0 is well past now
-        when cycle 1's traffic arrives.)
-        """
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=1,
-        )
-        app.SetUplinkLinkRateBps(20 * 1000 * 1000)   # 25 KB / slice
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=0)
-
-        def inject_3_packets():
-            for _ in range(3):
-                # Small packets so admission has comfortable headroom —
-                # the test exercises cycle-wrap state, not edge-of-slot
-                # admission.
-                pkt = ns.Create["ns3::Packet"](1000)
-                hdr = ns.openoptics.OpenOpticsHeader(1, 0)
-                pkt.AddHeader(hdr)
-                uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        # Cycle 0, mid-slice 0.
-        ns.Simulator.Stop(ns.MicroSeconds(2_000))
-        ns.Simulator.Run()
-        inject_3_packets()
-
-        # Run past slices 1..3 with no traffic. linkFreeAt advanced into
-        # mid-slot during cycle 0 and is left there; cycle 1 traffic at
-        # t≈42 ms must observe it as "well in the past" and not let it
-        # contaminate admission.
-        ns.Simulator.Stop(ns.MicroSeconds(42_000))
-        ns.Simulator.Run()
-
-        # Cycle 1, mid-slice 0.
-        inject_3_packets()
-        ns.Simulator.Stop(ns.MicroSeconds(50_000))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetForwardedCount(), 6,
-                         "all 6 packets fit their respective per-cycle "
-                         "windows; cycle wrap must not carry stale state")
-        self.assertEqual(app.GetSliceOverflowDrops(), 0,
-                         "no packet should be byte-budget rejected when "
-                         "traffic is well within active-window capacity")
-
-    def test_tor_same_slice_send_bypasses_queue(self):
-        """Regression guard for the calendar-queue same-slice-wait bug.
-
-        A packet arriving mid-slice with send_ts == current_slice must be
-        transmitted immediately — NOT parked in CalendarQueue[current_slice]
-        (whose OnSliceBoundary has already fired, which would force it to
-        wait a full rotation). Symptom before the fix: Opera + HoHo
-        multi-hop showed delays ≥ full calendar cycle.
-        """
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=1,
-        )
-        # dst=1 should leave in whatever slice the packet arrives in.
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=0)
-
-        # Run far enough into slice 0 that its OnSliceBoundary (t=0) has
-        # definitely fired already, then inject.
-        ns.Simulator.Stop(ns.MicroSeconds(5_000))
-        ns.Simulator.Run()
-        pkt = ns.Create["ns3::Packet"](64)
-        hdr = ns.openoptics.OpenOpticsHeader(1, 0)
-        pkt.AddHeader(hdr)
-        uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        # Finish slice 0; nothing else should have scheduled the drain. If
-        # the bug is present, forwarded stays at 0 until slice 0 comes
-        # around again — i.e. after t=40ms. With the fix, forwarded flips
-        # to 1 essentially immediately after the Send call returns.
-        ns.Simulator.Stop(ns.MicroSeconds(6_000))
-        ns.Simulator.Run()
-        self.assertEqual(app.GetForwardedCount(), 1,
-                         "same-slice packet should be transmitted "
-                         "without waiting a full calendar cycle")
-        self.assertEqual(app.GetQueueDepth(0), 0)
-        self.assertEqual(app.GetDropCount(), 0)
-
-    def test_late_in_slice_defers_one_cycle(self):
-        """A same-slice packet that can't finish before the active-window
-        deadline must not drop — it stays in the calendar queue and
-        drains when this slot id recurs in the next cycle. Otherwise
-        the OCS would mis-route it under the next slice's schedule.
-
-        Setup: 1 Mbps link, 10 ms slice → effective_active_us = 10_000.
-        A 5000 B packet serializes in 5000 * 8 / 1 Mbps = 40 ms — far
-        longer than one slot. Inject mid-slot at t=2 ms with send_ts=0
-        and expect: not transmitted in cycle 0 (would overrun every
-        slot), but also not dropped — held in m_cq[0] for slot 0 until
-        a future cycle where the deadline check would still fail.
-
-        Easier framing: at any send time mid-slot, the packet's
-        serialize >> remaining active window AND link is idle, so
-        CanFinishInActiveWindow → false on the "late + idle" branch.
-        Expected: 0 forwarded, 0 ovfl drops, queue depth still 1
-        somewhere (it sits across cycles waiting for a window that
-        never comes — OK, the test is about the disposition, not
-        eventual delivery).
-        """
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=1,
-        )
-        # 1 Mbps so a 5000 B packet's serialize (40 ms) far exceeds any
-        # 10 ms slot — every admission attempt fails on time, never on
-        # link saturation (linkFreeAt stays at 0, link is idle).
-        app.SetUplinkLinkRateBps(1 * 1000 * 1000)
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=0)
-
-        ns.Simulator.Stop(ns.MicroSeconds(2_000))
-        ns.Simulator.Run()
-        pkt = ns.Create["ns3::Packet"](5000)
-        hdr = ns.openoptics.OpenOpticsHeader(1, 0)
-        pkt.AddHeader(hdr)
-        uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        # Run to mid-cycle 1 (slot 0 of cycle 1 is at 40-50 ms; we stop
-        # at 45 ms). The packet would also fail to fit at cycle 1's
-        # slot 0 (same 40 ms serialize > 10 ms deadline), so DrainSlice
-        # at cycle 1's boundary again sees "late + idle" → leaves in
-        # queue. Either way, no drop on the "late + idle" branch.
-        ns.Simulator.Stop(ns.MicroSeconds(45_000))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetSliceOverflowDrops(), 0,
-                         "late-in-slice + idle link must defer (not "
-                         "drop with overflow); preserves the rollover "
-                         "behavior of the original fast-path")
-        self.assertEqual(app.GetForwardedCount(), 0,
-                         "no slot's active window can fit a 40 ms "
-                         "packet at 1 Mbps")
-
-    def test_two_uplinks_independent_runtime_budgets(self):
-        """Runtime drain on uplink A doesn't deplete uplink B's slot
-        capacity. Pre per-uplink m_linkFreeAt, m_bytesThisSlice was
-        a single scalar summed across uplinks; uplink A filling its
-        slot would falsely reject uplink B traffic in the same slot.
-
-        Setup: nb_link=2, both at 20 Mbps (25_000 B / 10 ms slice). On
-        uplink 0 inject 4 packets of 5008 B (20_032 B total — fits one
-        link's per-slot budget). On uplink 1 inject 4 more 5008 B
-        packets — combined load 40_064 B, exceeding a single uplink's
-        budget but well within two uplinks' parallel capacity. With
-        per-uplink linkFreeAt all 8 forward; with the old shared
-        m_bytesThisSlice, the first ~4 (whichever uplink) would
-        consume the budget and the rest would drop as overflow.
-        """
-        ns, app, host_peer, uplinks = self._make_tor(
-            tor_id=0, nb_slices=4, slice_us=10_000, nb_uplinks=2,
-        )
-        app.SetUplinkLinkRateBps(20 * 1000 * 1000)  # 25_000 B / slice
-        app.AddPerHopEntry(dst_node=1, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=0)
-        app.AddPerHopEntry(dst_node=2, arrival_ts=0, cur_node=0,
-                           send_ts=0, send_port=1)
-
-        for dst in (1, 2):
-            for _ in range(4):
-                pkt = ns.Create["ns3::Packet"](5000)
-                hdr = ns.openoptics.OpenOpticsHeader(dst, 0)
-                pkt.AddHeader(hdr)
-                uplinks[0].Send(pkt, uplinks[0].GetBroadcast(), 0x0800)
-
-        ns.Simulator.Stop(ns.MilliSeconds(5))
-        ns.Simulator.Run()
-
-        self.assertEqual(app.GetForwardedCount(), 8,
-                         "all 8 packets fit — each uplink's per-slot "
-                         "budget is independent (per-uplink linkFreeAt)")
-        self.assertEqual(app.GetSliceOverflowDrops(), 0,
-                         "no overflow: combined load only exceeds a "
-                         "single uplink's budget, not two uplinks'")
+
+@skip_if_no_ns3
+class SendingTests(RigTest):
+
+    def test_backlog_of_three_slices_is_sent_in_order_over_three_cycles(self):
+        rig = Rig()
+        rig.route(dst=1, send_slot=1)
+        sent = [rig.feed(i + 1, dst=1) for i in range(2 * PER_SLICE + 50)]
+        rig.run_until(1_000_000)
+
+        got = rig.out[0]
+        self.assertEqual([s.uid for s in got], sent)
+        # Cycles start at 100, 400 and 700 us. The last bit arrives 1 us of
+        # propagation after it was sent.
+        expected = [start + 1_000 + (i + 1) * PACKET_NS
+                    for start, n in ((100_000, PER_SLICE), (400_000, PER_SLICE),
+                                     (700_000, 50))
+                    for i in range(n)]
+        self.assertEqual([s.ns for s in got], expected)
+        self.assertEqual(int(rig.tor.GetDropCount()), 0)
+        self.assertEqual(int(rig.tor.GetTotalQueueBytes()), 0)
+        self.assertEqual(int(rig.tor.GetHeldCount()), (PER_SLICE + 50) + 50)
+
+    def test_packet_for_the_current_slice_is_sent_at_once(self):
+        rig = Rig()
+        rig.route(dst=1, send_slot=0)
+        rig.feed(50_000, dst=1)
+        rig.run_until(99_000)
+        self.assertEqual([s.ns for s in rig.out[0]], [50_000 + PACKET_NS + 1_000])
+
+    def test_packet_never_leaves_before_its_slice(self):
+        rig = Rig()
+        rig.route(dst=1, send_slot=2)
+        rig.feed(10, dst=1)
+        rig.run_until(200_000 + PACKET_NS + 999)
+        self.assertEqual(rig.out[0], [])
+        self.assertEqual(int(rig.tor.GetQueueDepth(2)), 0)  # on the wire
+        rig.run_until(200_000 + PACKET_NS + 1_000)
+        self.assertEqual(len(rig.out[0]), 1)
+
+    def test_small_packet_does_not_pass_a_head_that_does_not_fit(self):
+        rig = Rig()
+        rig.route(dst=1, send_slot=0)
+        # 5 us are left at the switch: enough for the small one only.
+        big = rig.feed(94_000, dst=1, payload=1236)
+        small = rig.feed(94_001, dst=1, payload=111)
+        rig.run_until(400_000)
+        got = rig.out[0]
+        self.assertEqual([s.uid for s in got], [big, small])
+        self.assertEqual(got[0].ns, 300_000 + wire_ns(1236) + 1_000)
+
+    def test_packet_that_can_never_fit_does_not_block_the_queue(self):
+        rig = Rig(slice_us=10)     # budget 9 us = 1125 bytes on the wire
+        rig.route(dst=1, send_slot=1)
+        biggest = rig.feed(1, dst=1, payload=1125 - 14)
+        rig.feed(2, dst=1, payload=1125 - 13)
+        small = rig.feed(3, dst=1)
+        rig.run_until(100_000)
+        self.assertEqual([s.uid for s in rig.out[0]], [biggest, small])
+        self.assertEqual(rig.drops(), {"TOO_BIG_FOR_SLICE": 1})
+
+    def test_refused_send_is_counted_once_and_the_next_packet_goes_out(self):
+        rig = Rig()
+        rig.route(dst=1, send_slot=0)
+        device = rig.uplink_devs[0]
+        rig.t.SetQueueLimitAt(device, "1B", 10_000)  # ns-3 ignores "0p"
+        rig.feed(20_000, dst=1)
+        rig.t.SetQueueLimitAt(device, "100p", 30_000)
+        good = rig.feed(40_000, dst=1)
+        rig.run_until(90_000)
+        self.assertEqual(rig.drops(), {"SEND_FAILED": 1})
+        self.assertEqual([s.uid for s in rig.out[0]], [good])
+        self.assertEqual(int(rig.tor.GetForwardedCount()), 1)
+        self.assertEqual(int(rig.tor.GetTotalQueueBytes()), 0)
+
+    def test_uplinks_send_in_parallel(self):
+        rig = Rig(uplinks=2)
+        rig.route(dst=1, send_slot=1, port=0)
+        rig.route(dst=2, send_slot=1, port=1)
+        sent = {1: [], 2: []}
+        for i in range(PER_SLICE):
+            for dst in (1, 2):
+                sent[dst].append(rig.feed(2 * i + dst, dst=dst))
+        rig.run_until(200_001)
+        for port, dst in ((0, 1), (1, 2)):
+            self.assertEqual([s.uid for s in rig.out[port]], sent[dst])
+
+    def test_static_topology_keeps_the_link_fully_busy(self):
+        rig = Rig(slices=1)
+        rig.route(dst=1, send_slot=0)
+        for i in range(500):
+            rig.feed(i + 1, dst=1)
+        rig.run_until(1_000_000)
+        times = [s.ns for s in rig.out[0]]
+        self.assertEqual(times, [1 + 1_000 + (i + 1) * PACKET_NS for i in range(500)])
+        self.assertEqual(int(rig.tor.GetHeldCount()), 0)
+
+    def test_random_traffic_is_never_lost_duplicated_or_misdelivered(self):
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                rng = random.Random(seed)
+                rig = Rig(uplinks=2, guardband_us=10, host_bps=200_000_000,
+                          buffer_bytes=rng.choice([30_000, 200_000]))
+                rig.tor.AddArriveAtDst(0, 0)
+                port = {}
+                for dst in range(1, 7):
+                    port[dst] = rng.randrange(2)
+                    for a in range(3):
+                        rig.route(dst, rng.randrange(3), port[dst], arrival=a)
+                fed = {}
+                for _ in range(1_500):
+                    dst = rng.randrange(8)      # 7 has no route
+                    uid = rig.feed(rng.randrange(1, 600_000), dst,
+                                   payload=rng.randint(40, 1_400),
+                                   last=rng.random() < 0.5)
+                    fed[uid] = dst
+                for stop in (150_000, 333_333, 600_000, 900_000):
+                    rig.run_until(stop)
+                    self.assertBooksBalance(rig)
+
+                # Let every queue empty, so each packet has arrived or is in a
+                # drop count.
+                rig.run_until(40_000_000)
+                self.assertEqual(int(rig.tor.GetTotalQueueDepth()), 0)
+                self.assertEqual(int(rig.tor.GetTotalQueueBytes()), 0)
+                seen = [(s.uid, 0) for s in rig.host]
+                seen += [(s.uid, s.dst) for p in (0, 1) for s in rig.out[p]]
+                self.assertEqual(len(seen), len({u for u, _ in seen}), "duplicates")
+                for uid, dst in seen:
+                    self.assertEqual(fed[uid], dst)
+                for p in (0, 1):
+                    self.assertTrue(all(port[s.dst] == p for s in rig.out[p]))
+                self.assertEqual(len(seen) + int(rig.tor.GetDropCount()), len(fed))
+                self.assertEqual(rig.drops()["NO_ROUTE"],
+                                 sum(1 for d in fed.values() if d == 7))
+                destroy()
+
+
+@skip_if_no_ns3
+class BufferingTests(RigTest):
+
+    # The rig has 3 output ports (host, uplink, feeder), so a queue on the
+    # uplink can use everything except 2 * 4096 bytes.
+    SPARE = 2 * 4096
+
+    def test_exactly_the_packets_that_do_not_fit_are_dropped(self):
+        room = 200
+        rig = Rig(buffer_bytes=self.SPARE + room * PACKET_BYTES)
+        rig.route(dst=1, send_slot=2)
+        sent = [rig.feed(i + 1, dst=1) for i in range(room + 3)]
+        rig.run_until(1_000)
+        self.assertEqual(rig.drops(), {"BUFFER_FULL": 3})
+        self.assertEqual(int(rig.tor.GetTotalQueueBytes()), room * PACKET_BYTES)
+        rig.run_until(1_000_000)
+        self.assertEqual([s.uid for s in rig.out[0]], sent[:room])
+        self.assertEqual(int(rig.tor.GetPeakQueueBytes()), room * PACKET_BYTES)
+
+    def test_slices_and_uplinks_share_one_limit(self):
+        rig = Rig(uplinks=2, buffer_bytes=100_000)   # 4 ports
+        rig.route(dst=1, send_slot=1, port=0)
+        rig.route(dst=2, send_slot=2, port=0)
+        rig.route(dst=3, send_slot=2, port=1)
+        n = 3 * 400
+        for i in range(n):
+            rig.feed(i + 1, dst=1 + i % 3)
+        rig.run_until(50_000)
+        used = int(rig.tor.GetTotalQueueBytes())
+        # Ports host and feeder keep their 4096; the uplinks fill the rest.
+        self.assertGreater(used, 100_000 - self.SPARE - PACKET_BYTES)
+        self.assertLessEqual(used, 100_000 - self.SPARE)
+        self.assertEqual(rig.drops(), {"BUFFER_FULL": n - used // PACKET_BYTES})
+
+    def test_a_packet_keeps_its_space_until_its_last_bit_is_sent(self):
+        rig = Rig()
+        rig.route(dst=1, send_slot=0)
+        rig.feed(5_000, dst=1)
+        rig.run_until(5_000 + PACKET_NS - 1)
+        self.assertEqual(int(rig.tor.GetTotalQueueBytes()), PACKET_BYTES)
+        rig.run_until(5_000 + PACKET_NS + 1)
+        self.assertEqual(int(rig.tor.GetTotalQueueBytes()), 0)
+
+    def test_space_is_free_the_moment_the_last_bit_is_sent(self):
+        """Room for one packet; the second arrives as the first finishes."""
+        for last in (False, True):
+            with self.subTest(last=last):
+                rig = Rig(slices=1, buffer_bytes=200)
+                rig.route(dst=1, send_slot=0)
+                sent = [rig.feed(5_000, dst=1),
+                        rig.feed(5_000 + PACKET_NS, dst=1, last=last)]
+                rig.run_until(50_000)
+                self.assertEqual(rig.drops(), {})
+                self.assertEqual([s.uid for s in rig.out[0]], sent)
+                destroy()
+
+    def test_full_uplink_queue_does_not_stop_the_host_port(self):
+        rig = Rig(buffer_bytes=50_000)
+        rig.tor.AddArriveAtDst(0, 0)
+        rig.route(dst=1, send_slot=2)
+        for i in range(600):
+            rig.feed(i + 1, dst=1)
+        local = [rig.feed(10_000 + 1_000 * i, dst=0) for i in range(20)]
+        rig.run_until(60_000)
+        self.assertGreater(rig.drops()["BUFFER_FULL"], 0)
+        self.assertEqual([s.uid for s in rig.host], local)
+
+    def test_slow_host_link_queues_and_counts_every_packet(self):
+        """Two uplinks' worth of traffic into one slower host."""
+        rig = Rig(host_bps=100_000_000)
+        rig.tor.AddArriveAtDst(0, 0)
+        sent = [rig.feed(1 + 500 * i, dst=0) for i in range(1_000)]
+        rig.run_until(600_000)
+        self.assertGreater(int(rig.tor.GetTotalQueueDepth()), 900)
+        rig.run_until(20_000_000)
+        self.assertEqual([s.uid for s in rig.host], sent)
+        self.assertEqual(int(rig.tor.GetDeliveredToHostCount()), 1_000)
+        self.assertEqual(int(rig.tor.GetDropCount()), 0)
+
+        destroy()
+        rig = Rig(host_bps=100_000_000, buffer_bytes=30_000)
+        rig.tor.AddArriveAtDst(0, 0)
+        for i in range(1_000):
+            rig.feed(1 + 500 * i, dst=0)
+        rig.run_until(20_000_000)
+        self.assertGreater(len(rig.host), 0)
+        self.assertEqual(rig.drops(), {"BUFFER_FULL": 1_000 - len(rig.host)})
+
+
+@skip_if_no_ns3
+class RoutingTests(RigTest):
+
+    def test_unknown_destination_is_dropped_with_its_reason(self):
+        rig = Rig()
+        rig.feed(1, dst=9)
+        rig.run_until(1_000)
+        self.assertEqual(rig.drops(), {"NO_ROUTE": 1})
+
+    def test_arrival_in_the_guardband_uses_the_next_slices_entry(self):
+        rig = Rig(guardband_us=10, uplinks=2)
+        rig.route(dst=1, send_slot=2, port=0, arrival=0)
+        rig.route(dst=1, send_slot=2, port=1, arrival=1)
+        early = rig.feed(88_999, dst=1)
+        late = rig.feed(89_000, dst=1)     # + 1 us propagation is dark
+        rig.run_until(300_000)
+        self.assertEqual([s.uid for s in rig.out[0]], [early])
+        self.assertEqual([s.uid for s in rig.out[1]], [late])
+
+    def test_missing_entry_falls_through_to_the_next_slice_that_has_one(self):
+        rig = Rig(uplinks=2)
+        rig.route(dst=1, send_slot=2, port=0, arrival=1)
+        rig.route(dst=1, send_slot=2, port=1, arrival=2)
+        rig.feed(1, dst=1)
+        rig.run_until(300_000)
+        self.assertEqual([len(p) for p in rig.out], [1, 0])
+        self.assertEqual(rig.out[0][0].ns, 200_000 + PACKET_NS + 1_000)
+
+    def test_port_that_does_not_exist_is_a_bad_route(self):
+        rig = Rig()
+        rig.route(dst=1, send_slot=0, port=7)
+        rig.route(dst=2, send_slot=7, port=0)
+        rig.feed(1, dst=1)
+        rig.feed(2, dst=2)
+        rig.run_until(1_000)
+        self.assertEqual(rig.drops(), {"BAD_ROUTE": 2})
+
+    # -- source routing --
+
+    def sr_packet(self, dst, hops, idx=0, payload=b"x" * 100, claim=None):
+        """An on-wire source-routed packet, built by hand."""
+        head = struct.pack(">B3xII", 1, dst, 0)
+        n = len(hops) if claim is None else claim
+        return (head + bytes([n, idx])
+                + b"".join(struct.pack(">III", *h) for h in hops) + payload)
+
+    def test_late_second_hop_waits_for_its_planned_slice(self):
+        """Per-hop routing would use the arrival slice's entry instead."""
+        rig = Rig(uplinks=2)
+        rig.route(dst=1, send_slot=1, port=1)
+        # Planned for slice 0, but it arrives in slice 1.
+        rig.feed_raw(100_500, self.sr_packet(1, [(0, 0, 0)]))
+        per_hop = rig.feed(100_600, dst=1)
+        rig.run_until(310_000)
+        self.assertEqual([s.uid for s in rig.out[1]], [per_hop])
+        self.assertEqual(rig.out[1][0].ns, 100_600 + PACKET_NS + 1_000)
+        self.assertEqual(len(rig.out[0]), 1)
+        self.assertGreater(rig.out[0][0].ns, 300_000)
+
+    def test_truncated_source_route_is_dropped(self):
+        rig = Rig()
+        full = self.sr_packet(1, [(0, 0, 0)] * 3, payload=b"")
+        for i, cut in enumerate((1, 11, 12, 13, 14, len(full) - 1)):
+            rig.feed_raw(1 + i, full[:cut])
+        rig.feed_raw(50, self.sr_packet(1, [], claim=255))   # over the cap
+        rig.run_until(50_000)
+        self.assertEqual(rig.drops(), {"BAD_HEADER": 7})
+        rig.feed_raw(1_000, full)
+        rig.run_until(90_000)
+        self.assertEqual(len(rig.out[0]), 1)
+
+    def test_source_route_that_ends_elsewhere_is_dropped(self):
+        rig = Rig(tor_id=0)
+        rig.tor.AddArriveAtDst(0, 0)
+        rig.feed_raw(1, self.sr_packet(5, [(0, 0, 0)], idx=1))
+        rig.feed_raw(2, self.sr_packet(0, [(0, 0, 0)], idx=1))
+        rig.run_until(50_000)
+        self.assertEqual(rig.drops(), {"NOT_LOCAL": 1})
+        self.assertEqual(len(rig.host), 1)
+
+    def test_random_hop_only_picks_uplinks_with_a_circuit(self):
+        rig = Rig(uplinks=3, slice_us=1_000)
+        # In slice 0 uplinks 0 and 2 are lit; uplink 1 only in slice 1.
+        rig.tor.AddCalPortSliceToNode(4, 0, 0, 0)
+        rig.tor.AddCalPortSliceToNode(5, 0, 2, 0)
+        rig.tor.AddCalPortSliceToNode(6, 0, 1, 1)
+        rig.tor.AddCalPortSliceToNode(6, 1, 1, 1)
+        for i in range(100):
+            rig.feed_raw(1 + i, self.sr_packet(1, [(255, 255, 255)]))
+        rig.run_until(999_000)
+        counts = [len(p) for p in rig.out]
+        self.assertEqual(counts[1], 0)
+        self.assertEqual(sum(counts), 100)
+        self.assertGreater(min(counts[0], counts[2]), 20)
+
+    def test_random_hop_follows_changes_to_the_circuits(self):
+        rig = Rig(uplinks=3, slice_us=1_000)
+
+        def uplinks_used(at_ns):
+            before = [len(p) for p in rig.out]
+            for i in range(50):
+                rig.feed_raw(at_ns - int(rig.ns.Simulator.Now().GetNanoSeconds()) + i,
+                             self.sr_packet(1, [(255, 255, 255)]))
+            rig.run_until(at_ns + 200_000)
+            return [i for i, p in enumerate(rig.out) if len(p) > before[i]]
+
+        rig.tor.AddCalPortSliceToNode(4, 0, 0, 0)
+        self.assertEqual(uplinks_used(1_000), [0])
+        rig.tor.AddCalPortSliceToNode(5, 0, 2, 0)
+        self.assertEqual(uplinks_used(300_000), [0, 2])
+        rig.tor.ClearCalPortSliceToNode()
+        self.assertEqual(uplinks_used(600_000), [])
+        self.assertEqual(rig.drops(), {"NO_ROUTE": 50})
+
+    # -- admission control --
+
+    def test_late_packet_waits_or_is_rerouted(self):
+        """Slice 0 is dark from 90 us. A packet needs its wire time + 1 us, so
+        one arriving 1 ns after ``latest`` cannot finish in slice 0."""
+        latest = 90_000 - 1_000 - PACKET_NS
+        next_slice, next_cycle = 100_000, 300_000
+        own_route = [0, 1, 2]      # arrival slot -> send slot
+        for admission, routes, at, sent_at in (
+                (False, own_route, latest, latest),
+                (True, own_route, latest, latest),
+                (False, own_route, latest + 1, next_cycle),
+                (True, own_route, latest + 1, next_slice),
+                (True, [0], latest + 1, next_cycle),          # no other route
+                (True, [0, 0, 0], latest + 1, next_cycle)):   # same slot only
+            with self.subTest(admission=admission, routes=routes, at=at):
+                rig = Rig(guardband_us=10, admission=admission)
+                for arrival, slot in enumerate(routes):
+                    rig.route(dst=1, send_slot=slot, arrival=arrival)
+                rig.feed(at, dst=1)
+                rig.run_until(600_000)
+                self.assertEqual([s.ns for s in rig.out[0]],
+                                 [sent_at + PACKET_NS + 1_000])
+                destroy()
+
+    def test_admission_moves_overflow_to_a_later_slice(self):
+        rig = Rig(admission=True, uplinks=2)
+        rig.route(dst=1, send_slot=1, port=0, arrival=0)
+        rig.route(dst=1, send_slot=2, port=1, arrival=1)
+        for i in range(PER_SLICE + 5):
+            rig.feed(i + 1, dst=1)
+        rig.run_until(50_000)
+        self.assertEqual(int(rig.tor.GetQueueDepth(1)), PER_SLICE)
+        self.assertEqual(int(rig.tor.GetQueueDepth(2)), 5)
+
+    def test_admission_holds_packets_when_every_slice_is_full(self):
+        rig = Rig(admission=True, uplinks=2)
+        rig.route(dst=1, send_slot=1, port=0, arrival=0)
+        rig.route(dst=1, send_slot=2, port=1, arrival=1)
+        sent = [rig.feed(i + 1, dst=1) for i in range(2 * PER_SLICE + 7)]
+        rig.run_until(50_000)
+        self.assertEqual(int(rig.tor.GetQueueDepth(1)), PER_SLICE + 7)
+        self.assertEqual(int(rig.tor.GetQueueDepth(2)), PER_SLICE)
+        rig.run_until(600_000)
+        self.assertEqual(sorted(s.uid for p in rig.out for s in p), sorted(sent))
+
+    def test_admission_looks_at_each_uplink_separately(self):
+        rig = Rig(admission=True, uplinks=2)
+        rig.route(dst=1, send_slot=1, port=0, arrival=0)
+        rig.route(dst=2, send_slot=1, port=1, arrival=0)
+        rig.route(dst=2, send_slot=2, port=1, arrival=1)
+        for i in range(PER_SLICE):
+            rig.feed(i + 1, dst=1)
+        rig.feed(500, dst=2)
+        rig.run_until(50_000)
+        self.assertEqual(int(rig.tor.GetQueueDepth(2)), 0)
+
+    def test_admission_counts_what_is_left_of_the_current_slice(self):
+        rig = Rig(admission=True, uplinks=2)
+        rig.route(dst=1, send_slot=0, port=0, arrival=0)
+        rig.route(dst=1, send_slot=2, port=1, arrival=1)
+        for i in range(10):
+            rig.feed(90_000 + i, dst=1)      # 9 us left: room for 9
+        rig.run_until(99_999)
+        self.assertEqual(int(rig.tor.GetQueueDepth(2)), 1)
+        self.assertEqual(int(rig.tor.GetQueueDepth(0)), 0)
 
 
 @skip_if_no_ns3
@@ -592,14 +566,14 @@ class TorGeneratedTableTests(unittest.TestCase):
 
         # round_robin(4) has 3 time slices; tor0 has 3 destinations
         # (1, 2, 3) × 3 arrival slices = 9 per-hop entries.
-        self.assertEqual(backend._tor_apps[0].GetPerHopEntryCount(), 9)
+        self.assertEqual(backend._tor_switches[0].GetPerHopEntryCount(), 9)
         # ip_to_dst has one entry per host (nb_node).
         self.assertEqual(
-            backend._tor_apps[0].GetIpToDstEntryCount(), nb_node
+            backend._tor_switches[0].GetIpToDstEntryCount(), nb_node
         )
         # arrive_at_dst: one entry per ToR (its own tor_id).
         self.assertEqual(
-            backend._tor_apps[0].GetArriveAtDstEntryCount(), 1
+            backend._tor_switches[0].GetArriveAtDstEntryCount(), 1
         )
 
         backend.stop()

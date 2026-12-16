@@ -1,9 +1,11 @@
 # Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
 # License: Creative Commons NC BY SA 4.0
+import asyncio
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 try:
     from fastapi.testclient import TestClient  # noqa: F401
@@ -13,7 +15,7 @@ except Exception:
 
 from openoptics.dashboard.broker import EventBroker
 from openoptics.dashboard.config import DashboardConfig
-from openoptics.dashboard.events import MetricSample
+from openoptics.dashboard.events import MetricSample, TopologyUpdate
 from openoptics.dashboard.storage.repository import Repository
 
 
@@ -82,6 +84,20 @@ class TestWebAPI(unittest.TestCase):
         self.assertEqual(depth_series[0]["labels"], {"port": 0, "queue": 0})
         self.assertEqual(depth_series[0]["series"], [[0, 1.0], [1, 2.0]])
 
+    def test_epoch_metrics_keeps_devices_and_labels_apart(self):
+        now = time.time()
+        epoch = self.repo.create_epoch("mixed")
+        for device, queue, value in (("tor0", 0, 1), ("tor0", 1, 2), ("tor1", 0, 3)):
+            self.repo.insert_samples([
+                MetricSample("queue_depth", device, value, t, now, epoch.id,
+                             {"queue": queue}) for t in (0, 1)])
+        data = self.client.get(f"/api/epochs/{epoch.id}/metrics").json()
+        self.assertEqual(
+            sorted((g["device"], g["labels"]["queue"], g["series"])
+                   for g in data["queue_depth"]),
+            [("tor0", 0, [[0, 1], [1, 1]]), ("tor0", 1, [[0, 2], [1, 2]]),
+             ("tor1", 0, [[0, 3], [1, 3]])])
+
     def test_epoch_metrics_filters_by_type(self):
         r = self.client.get(
             f"/api/epochs/{self.epoch.id}/metrics",
@@ -95,7 +111,6 @@ class TestWebAPI(unittest.TestCase):
             f"/ws/live?epoch_id={self.epoch.id}"
         ) as ws:
             # Register the loop so publish_threadsafe has somewhere to go.
-            import asyncio
             loop = self.app.state.broker._loop
             self.assertIsNotNone(loop, "broker must bind a loop in the app")
 
@@ -115,6 +130,66 @@ class TestWebAPI(unittest.TestCase):
             self.assertEqual(msg["kind"], "metric")
             self.assertEqual(msg["value"], 42)
             self.assertEqual(msg["timestep"], 99)
+
+    def _publish(self, *events):
+        loop = self.broker._loop
+        for event in events:
+            asyncio.run_coroutine_threadsafe(
+                self.broker.publish(event), loop).result(timeout=5)
+
+    def test_websocket_only_gets_events_of_its_epoch(self):
+        def metric(epoch_id, value):
+            return MetricSample("queue_depth", "tor0", value, 0, 0.0, epoch_id, {})
+        mine, other = self.epoch.id, self.epoch.id + 1
+        with self.client.websocket_connect(f"/ws/live?epoch_id={mine}") as ws:
+            self._publish(
+                metric(other, 1), TopologyUpdate(epoch_id=other, image_url="x"),
+                metric(mine, 2), metric(other, 3),
+                TopologyUpdate(epoch_id=mine, image_url="y"))
+            first, second = ws.receive_json(), ws.receive_json()
+        self.assertEqual((first["kind"], first["value"]), ("metric", 2))
+        self.assertEqual((second["kind"], second["image_url"]), ("topology", "y"))
+
+
+@unittest.skipUnless(HAVE_FASTAPI, "fastapi not installed")
+class TestLiveEndpoint(unittest.IsolatedAsyncioTestCase):
+    """Drives the endpoint as a web server does. ``TestClient`` cannot: when
+    its client leaves it cancels the handler, which hides a handler that never
+    notices."""
+
+    async def asyncSetUp(self):
+        from openoptics.dashboard.web.websocket import live_endpoint
+        from starlette.websockets import WebSocket
+
+        self.broker = EventBroker()
+        self.incoming, self.sent = asyncio.Queue(), []
+        self.subscribed_at_accept = None
+
+        async def send(message):
+            if message["type"] == "websocket.accept":
+                self.subscribed_at_accept = len(self.broker._subscribers)
+            self.sent.append(message)
+
+        scope = {"type": "websocket", "path": "/ws/live", "headers": [],
+                 "query_string": b"",
+                 "app": SimpleNamespace(state=SimpleNamespace(broker=self.broker))}
+        self.incoming.put_nowait({"type": "websocket.connect"})
+        self.task = asyncio.ensure_future(
+            live_endpoint(WebSocket(scope, self.incoming.get, send)))
+        while not self.sent:
+            await asyncio.sleep(0)
+
+    async def asyncTearDown(self):
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+
+    async def test_idle_client_that_leaves_is_unsubscribed(self):
+        self.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(asyncio.shield(self.task), timeout=2)
+        self.assertEqual(len(self.broker._subscribers), 0)
+
+    async def test_client_is_subscribed_before_it_is_accepted(self):
+        self.assertEqual(self.subscribed_at_accept, 1)
 
 
 if __name__ == "__main__":
