@@ -9,3 +9,6 @@ Path and Time Flow Table
     openoptics.TimeFlowTable.Step
     openoptics.TimeFlowTable.TimeFlowEntry
     openoptics.TimeFlowTable.TimeFlowHop
+
+.. autodata:: openoptics.TimeFlowTable.ANY
+   :no-value:

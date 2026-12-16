@@ -664,7 +664,7 @@ def routing_hoho(
     return paths
 
 
-def routing_fastest(
+def routing_earliest(
     slice_to_topo: Dict[int, nx.Graph],
     slice_duration_us: float,
     guardband_us: float,
@@ -725,7 +725,7 @@ def routing_fastest(
 
     paths: List[Path] = []
     for dst in nodes:
-        for (src, ts), route in _fastest_routes_to(dst, nodes, senders, max_hops).items():
+        for (src, ts), route in _earliest_routes_to(dst, nodes, senders, max_hops).items():
             steps = []
             while route is not None:
                 step, route = route
@@ -735,7 +735,7 @@ def routing_fastest(
     return paths
 
 
-def _fastest_routes_to(dst, nodes, senders, max_hops):
+def _earliest_routes_to(dst, nodes, senders, max_hops):
     """Best route to ``dst`` for every ``(node, slice)`` that can reach it.
 
     Works backwards: first the routes that arrive in the slice they start in,

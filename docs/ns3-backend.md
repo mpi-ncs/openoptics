@@ -98,6 +98,9 @@ openoptics-install-ns3 --print-env-only PATH   # print NS3_DIR / PYTHONPATH line
 openoptics-install-ns3 --ns3-version ns-3.45   # override the pinned tag
 ```
 
+**After upgrading OpenOptics, run `openoptics-install-ns3` again.** The C++
+switches are part of OpenOptics and must match its Python code.
+
 The minimum supported ns-3 version is **ns-3.37** (the first release with
 cppyy-based Python bindings). Earlier releases use pybindgen, which would
 require per-class Python binding specs shipped in the contrib module — not
@@ -414,7 +417,7 @@ The optical switch does not buffer or re-send packets: each is transmitted once
 by the ToR and passes through. A packet must be inside the light window from its
 first bit to its last.
 
-With multi-hop per-hop routing (HoHo, `routing_fastest`), set
+With multi-hop per-hop routing (HoHo, `routing_earliest`), set
 `admission_control=True`. A ToR picks a route by arrival slice only, so a packet
 can be given a hop it has no time left for. Without the option it then waits a
 full cycle.
@@ -467,7 +470,8 @@ suite ship with the repo.
 | `TypeId` registration for contrib classes (`NS_OBJECT_ENSURE_REGISTERED`) | ✅ |
 | `Ns3Backend.setup/load_table/run/…` (the `BackendBase` interface) | ✅ |
 | C++ models: `OpticalSwitch`, `TorSwitch`, `OpenOpticsHeader`, `OpenOpticsSourceRouteHeader` | ✅ |
-| Routing modes: per-hop + source routing; direct / HoHo / VLB (random and node-type) | ✅ |
+| Routing modes: per-hop + source routing; direct / HoHo / earliest arrival / KSP / VLB (random and node-type) | ✅ |
+| Networks of 100+ ToRs (`examples/ns3_large_rdcn.py`); more than 255 slices and ToRs | ✅ |
 | Dashboard sink (`Ns3MetricSink`) — live OCS + ToR counters into the FastAPI/SQLite dashboard | ✅ |
 | Public traffic builders: `net.udp_traffic()` / `net.tcp_traffic()` | ✅ |
 | FlowMonitor stats via `InstalledTraffic.stats()` after `net.start()` | ✅ |

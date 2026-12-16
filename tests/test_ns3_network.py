@@ -515,7 +515,7 @@ class LargeNetworkTests(NetTest):
         from openoptics import OpticalRouting
         chain = [[0, i, i + 1, 1, 0] for i in range(17)]
         net = make_net(chain, nb_node=18, nb_link=2, deploy=False)
-        paths = OpticalRouting.routing_fastest(net.get_topo(), 1_000, 0, 3)
+        paths = OpticalRouting.routing_earliest(net.get_topo(), 1_000, 0, 3)
         with self.assertRaisesRegex(ValueError, "limit of 16 hops"):
             net.deploy_routing(paths, routing_mode="Source")
         net.deploy_routing(paths, routing_mode="Per-hop")
