@@ -13,10 +13,10 @@ from the current run.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import asdict
 
+import anyio
 from fastapi import WebSocket, WebSocketDisconnect
 
 from ..broker import EventBroker
@@ -44,7 +44,10 @@ async def live_endpoint(websocket: WebSocket) -> None:
             event = await queue.get()
             if epoch_id is not None and getattr(event, "epoch_id", None) != epoch_id:
                 continue
-            await websocket.send_json(_serialise(event))
+            try:
+                await websocket.send_json(_serialise(event))
+            except WebSocketDisconnect:
+                return
 
     async def wait_for_disconnect() -> None:
         # Clients send nothing, but a closed connection is only reported to a
@@ -56,23 +59,19 @@ async def live_endpoint(websocket: WebSocket) -> None:
     with broker.subscribe() as queue:
         # Subscribed first, so a connected client misses nothing.
         await websocket.accept()
-        tasks = [
-            asyncio.ensure_future(send_events(queue)),
-            asyncio.ensure_future(wait_for_disconnect()),
-        ]
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        except WebSocketDisconnect:
-            return
+            # Whichever ends first stops the other.
+            async with anyio.create_task_group() as tasks:
+                async def watch() -> None:
+                    await wait_for_disconnect()
+                    tasks.cancel_scope.cancel()
+
+                tasks.start_soon(watch)
+                await send_events(queue)
+                tasks.cancel_scope.cancel()
         except Exception:
             log.exception("ws live endpoint error")
             try:
                 await websocket.close()
             except Exception:
                 pass
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
