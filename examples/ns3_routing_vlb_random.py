@@ -23,6 +23,7 @@ if __name__ == "__main__":
         name="ns3_routing_vlb_random",
         backend="ns3",
         nb_node=nb_node,
+        nb_link=nb_link,
         time_slice_duration_us=10_000,
         guardband_ms=0,
         ocs_tor_link_bw_gbps=100,
@@ -30,7 +31,7 @@ if __name__ == "__main__":
         use_webserver=True,
         simulation_stop_s=1.0,
     )
-    circuits = OpticalTopo.round_robin(nb_node=nb_node)
+    circuits = OpticalTopo.opera(nb_node=nb_node, nb_link=nb_link)
     assert net.deploy_topo(circuits)
     paths = OpticalRouting.routing_vlb(
         net.get_topo(), net.tor_ocs_ports, random=True,
@@ -39,6 +40,6 @@ if __name__ == "__main__":
 
     net.udp_traffic() \
         .echo(0, 2, start_s=0.05, stop_s=0.8,
-              num_packets=20, interval_s=0.03) \
+              num_packets=200, interval_s=0.003) \
         .install()
     net.start()
