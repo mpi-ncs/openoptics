@@ -65,6 +65,8 @@ openoptics-gen-examples  # if examples/ is not already present
 python3 examples/ns3_routing_direct_perhop.py
 ```
 
+For networks of about 100 ToRs, see `examples/ns3_large_rdcn.py`.
+
 To verify the raw ns-3 Python binding outside OpenOptics, first use the
 exports printed by the helper, or evaluate them explicitly:
 

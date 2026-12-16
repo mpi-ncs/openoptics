@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 import unittest
 
 from tests.ns3_helpers import ns3_available, skip_if_no_ns3
+from openoptics.TimeFlowTable import ANY
 from tests.ns3_rig import Rig, destroy, probe, wire_ns
 
 PACKET_NS = 1000          # wire_ns(111)
@@ -442,7 +443,7 @@ class RoutingTests(RigTest):
         rig.tor.AddCalPortSliceToNode(6, 0, 1, 1)
         rig.tor.AddCalPortSliceToNode(6, 1, 1, 1)
         for i in range(100):
-            rig.feed_raw(1 + i, self.sr_packet(1, [(255, 255, 255)]))
+            rig.feed_raw(1 + i, self.sr_packet(1, [(ANY, ANY, ANY)]))
         rig.run_until(999_000)
         counts = [len(p) for p in rig.out]
         self.assertEqual(counts[1], 0)
@@ -456,7 +457,7 @@ class RoutingTests(RigTest):
             before = [len(p) for p in rig.out]
             for i in range(50):
                 rig.feed_raw(at_ns - int(rig.ns.Simulator.Now().GetNanoSeconds()) + i,
-                             self.sr_packet(1, [(255, 255, 255)]))
+                             self.sr_packet(1, [(ANY, ANY, ANY)]))
             rig.run_until(at_ns + 200_000)
             return [i for i, p in enumerate(rig.out) if len(p) > before[i]]
 

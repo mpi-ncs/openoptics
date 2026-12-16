@@ -275,5 +275,36 @@ class TestWarnIfOverheadExhaustsSlice(unittest.TestCase):
         self.assertEqual(len(caught), 1)
 
 
+
+class TestNarrowTo8Bits(unittest.TestCase):
+
+    def narrow(self, **kw):
+        from openoptics.backends.base import TableEntry, narrow_to_8_bits
+        entry = TableEntry(table="t", action="a", **kw)
+        before = repr(entry)
+        result = narrow_to_8_bits([entry])[0]
+        self.assertEqual(repr(entry), before)       # the input is left alone
+        return result
+
+    def test_any_becomes_255(self):
+        from openoptics.TimeFlowTable import ANY
+        entry = self.narrow(match_keys={"tor_id": ANY, "dst": 254},
+                            action_params={"hops": [(ANY, ANY, ANY), (3, 4, 1)]})
+        self.assertEqual(entry.match_keys, {"tor_id": 255, "dst": 254})
+        self.assertEqual(entry.action_params["hops"], [(255, 255, 255), (3, 4, 1)])
+
+    def test_real_numbers_that_do_not_fit_are_refused(self):
+        for kw in ({"match_keys": {"arrival_ts": 255}},
+                   {"action_params": {"send_ts": 256}},
+                   {"action_params": {"hops": [(1, 300, 0)]}}):
+            with self.subTest(**kw), self.assertRaisesRegex(ValueError, "does not fit"):
+                self.narrow(**kw)
+
+    def test_other_fields_are_left_alone(self):
+        entry = self.narrow(match_keys={"ip": "10.0.0.1"}, action_params={"host_port": 511})
+        self.assertEqual(entry.match_keys, {"ip": "10.0.0.1"})
+        self.assertEqual(entry.action_params, {"host_port": 511})
+
+
 if __name__ == "__main__":
     unittest.main()

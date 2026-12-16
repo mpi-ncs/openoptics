@@ -5,6 +5,15 @@ This example demonstrates how to use OpenOptics library functions to implement U
 URO routes packets through the fastest path on arbitrary topologies.
 You can configure HOHO routing with :py:func:`openoptics.OpticalRouting.routing_hoho`.
 
+HOHO counts waiting slices and treats hops inside a slice as free.
+:py:func:`openoptics.OpticalRouting.routing_fastest` also counts the latency of each hop,
+which shortens paths on larger networks. It needs the timing of your network:
+
+.. code-block:: python
+
+   paths = OpticalRouting.routing_fastest(
+       net.get_topo(), slice_duration_us=100, guardband_us=10, hop_latency_us=3.2)
+
 .. literalinclude:: ../../../examples/mininet_routing_hoho_per_hop.py
    :language: python
    :linenos:

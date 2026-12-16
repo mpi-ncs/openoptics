@@ -10,8 +10,10 @@
 
 import warnings
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
+
+from openoptics.TimeFlowTable import ANY
 
 
 def warn_if_overhead_exhausts_slice(
@@ -82,6 +84,42 @@ class TableEntry:
     match_keys: dict = field(default_factory=dict)
     action_params: dict = field(default_factory=dict)
     is_default_action: bool = False
+
+
+# Slice, port and node fields that Mininet and Tofino store in 8 bits.
+_8_BIT_FIELDS = ("tor_id", "dst", "dst_node", "arrival_ts",
+                 "cur_node", "send_ts", "send_port")
+
+
+def narrow_to_8_bits(entries: list) -> list:
+    """Copy ToR table entries for switches with 8-bit fields: ANY becomes 255.
+
+    Raises:
+        ValueError: a real slice, port or ToR number is 255 or more.
+    """
+    def narrow(value, name):
+        if value == ANY:
+            return 255
+        if value is not None and int(value) >= 255:
+            raise ValueError(
+                f"{name}={value} does not fit: this backend supports slice, port "
+                f"and ToR numbers up to 254. Use the ns-3 backend for larger "
+                f"networks, or TimeFlowTable.ANY if you meant the wildcard."
+            )
+        return value
+
+    def narrow_dict(fields):
+        out = {k: narrow(v, k) if k in _8_BIT_FIELDS else v for k, v in fields.items()}
+        if "hops" in out:
+            out["hops"] = [
+                tuple(narrow(v, name) for v, name in
+                      zip(hop, ("cur_node", "send_ts", "send_port")))
+                for hop in out["hops"]
+            ]
+        return out
+
+    return [replace(e, match_keys=narrow_dict(e.match_keys),
+                    action_params=narrow_dict(e.action_params)) for e in entries]
 
 
 class SwitchHandle:

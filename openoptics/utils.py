@@ -11,7 +11,7 @@
 from typing import List, Dict
 import networkx as nx
 
-from openoptics.TimeFlowTable import TimeFlowEntry, TimeFlowHop, Path
+from openoptics.TimeFlowTable import ANY, TimeFlowEntry, TimeFlowHop, Path
 from openoptics.OpticalRouting import find_direct_path
 from openoptics.backends.base import TableEntry
 
@@ -149,7 +149,7 @@ def tor_table_verify_desired_node(tor_id) -> List[TableEntry]:
         tor_id: ID of the ToR switch
 
     Returns:
-        List of TableEntry objects (two entries: one for tor_id, one wildcard 255).
+        List of TableEntry objects (two entries: one for tor_id, one for ANY).
     """
     return [
         TableEntry(
@@ -161,7 +161,7 @@ def tor_table_verify_desired_node(tor_id) -> List[TableEntry]:
         TableEntry(
             table="verify_desired_node",
             action="NoAction",
-            match_keys={"tor_id": 255},
+            match_keys={"tor_id": ANY},
             action_params={},
         ),
     ]

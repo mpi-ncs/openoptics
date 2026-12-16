@@ -54,7 +54,7 @@ if __name__ == "__main__":
         config_file=config_file,
     )
 
-    circuits = OpticalTopo.opera(nb_node=nb_node, nb_link=nb_link, guardband=True)
+    circuits = OpticalTopo.opera(nb_node=nb_node, nb_link=nb_link, guardband=True, shuffle=False)
     assert net.deploy_topo(circuits), "Topology deployment failed"
 
     paths = OpticalRouting.routing_direct(net.get_topo())

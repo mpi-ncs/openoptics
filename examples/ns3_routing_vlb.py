@@ -3,7 +3,7 @@
 Valiant Load Balancing. For every (src, dst) pair where no direct circuit
 exists in slice ``ts``, the source ToR picks a deterministic intermediate
 uplink and sends a 2-hop source-routed packet. The intermediate ToR's
-second hop is encoded as a **node-type** sentinel ``(send_ts=255,
+second hop is encoded as a **node-type** sentinel ``(send_ts=ANY,
 send_port_or_node=dst)``; at runtime the intermediate resolves that to a
 concrete ``(send_port, send_ts)`` via its ``cal_port_slice_to_node`` table
 — which the backend now populates (previously ignored).

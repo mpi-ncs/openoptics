@@ -490,5 +490,48 @@ class ConfigAndCleanupTests(NetTest):
         self.assertEqual(int(net._backend._tor_switches[0].GetIngressFromHostCount()), 5)
 
 
+
+@skip_if_no_ns3
+class LargeNetworkTests(NetTest):
+
+    def test_slice_255_and_later_are_ordinary_slices(self):
+        # 0 and 1 are connected in slices 255 and 290 only.
+        circuits = [[ts, 2, 3, 0, 0] for ts in range(300)]
+        circuits += [[ts, 0, 1, 0, 0] for ts in (255, 290)]
+        for mode in ("Per-hop", "Source"):
+            with self.subTest(mode=mode):
+                net = make_net(circuits, nb_node=4, routing_mode=mode,
+                               time_slice_duration_us=100, simulation_stop_s=0.07)
+                flow = net.udp_traffic().flow(0, 1, num_packets=60, interval_s=0.0005,
+                                              packet_size_bytes=64, start_s=0.001).install()[0]
+                run(net)
+                self.assertEqual(flow.stats().rx_packets, 60)
+                self.assertEqual(net._backend.get_drop_reasons(), {})
+
+    def test_more_than_256_tors(self):
+        # Two hops through ToR 255, then one hop between ToRs above 255.
+        from openoptics.TimeFlowTable import Path, Step
+        nodes = 260
+        circuits = [[0, 0, 255, 0, 0], [0, 255, 259, 1, 0], [0, 256, 257, 0, 0]]
+        net = make_net(circuits, nb_node=nodes, nb_link=2, deploy=False)
+
+        def step(node, port, peer):
+            return Step(cur_node=node, send_port=port, send_ts=0, send_node=peer)
+        net.deploy_routing([
+            Path(0, 0, 259, [step(0, 0, 255), step(255, 1, 259)]),
+            Path(0, 0, 255, [step(0, 0, 255)]),
+            Path(256, 0, 257, [step(256, 0, 257)]),
+        ], routing_mode="Source")
+        traffic = net.udp_traffic()
+        for src, dst in ((0, 259), (0, 255), (256, 257)):
+            traffic.flow(src, dst, num_packets=5, interval_s=0.001)
+        flows = traffic.install()
+        run(net)
+        self.assertEqual([f.stats().rx_packets for f in flows], [5, 5, 5])
+        addresses = net._backend.get_ip_to_tor()
+        self.assertEqual(len(addresses), nodes)
+        self.assertEqual((addresses["10.0.255.1"], addresses["10.1.3.1"]), (255, 259))
+
+
 if __name__ == "__main__":
     unittest.main()

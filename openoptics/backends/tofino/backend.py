@@ -56,6 +56,7 @@ from openoptics.backends.base import (
     BackendBase,
     SwitchHandle,
     TableEntry,
+    narrow_to_8_bits,
 )
 
 logger = logging.getLogger(__name__)
@@ -327,6 +328,7 @@ class TofinoBackend(BackendBase):
         if switch_name == "ocs":
             self._deploy_ocs_with_entries(entries)
         elif switch_name.startswith("tor"):
+            entries = narrow_to_8_bits(entries)
             tor_id = int(switch_name[3:])
             # Split entries by table type.
             routing_entries = []

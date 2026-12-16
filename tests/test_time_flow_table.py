@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from openoptics.TimeFlowTable import Path, Step, TimeFlowEntry, TimeFlowHop
+from openoptics.TimeFlowTable import ANY, Path, Step, TimeFlowEntry, TimeFlowHop
 
 
 class TestTimeFlowHop(unittest.TestCase):
@@ -24,11 +24,11 @@ class TestTimeFlowHop(unittest.TestCase):
     def test_send_node_stores_node_and_sentinel_ts(self):
         hop = TimeFlowHop(cur_node=0, send_node=5)
         self.assertEqual(hop.send_port_or_node, 5)
-        self.assertEqual(hop.send_ts, 255)  # sentinel for node-indexed hop
+        self.assertEqual(hop.send_ts, ANY)  # sentinel for node-indexed hop
 
     def test_missing_cur_node_defaults_to_wildcard(self):
         hop = TimeFlowHop(send_port=0, send_ts=1)
-        self.assertEqual(hop.cur_node, 255)
+        self.assertEqual(hop.cur_node, ANY)
 
     def test_neither_port_nor_node_raises(self):
         with self.assertRaises(ValueError):

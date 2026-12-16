@@ -133,10 +133,10 @@ class TestTorTableVerifyDesiredNode(unittest.TestCase):
         tor_ids = [e.match_keys["tor_id"] for e in result]
         self.assertIn(5, tor_ids)
 
-    def test_contains_wildcard_255(self):
+    def test_contains_wildcard(self):
         result = utils.tor_table_verify_desired_node(tor_id=0)
         tor_ids = [e.match_keys["tor_id"] for e in result]
-        self.assertIn(255, tor_ids)
+        self.assertIn(utils.ANY, tor_ids)
 
     def test_two_entries_generated(self):
         result = utils.tor_table_verify_desired_node(tor_id=0)

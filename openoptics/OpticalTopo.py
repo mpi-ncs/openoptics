@@ -9,7 +9,6 @@
 # https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
 import networkx as nx
-import math
 import numpy as np
 import itertools
 import random
@@ -109,7 +108,8 @@ def round_robin(nb_node=None, nodes=None, port1=0, port2=0,
     return circuits
 
 
-def opera(nb_node, nb_link, nodes=None, disable_last_ts=False, guardband=False):
+def opera(nb_node, nb_link, nodes=None, disable_last_ts=False, guardband=False,
+          shuffle=True, seed=1):
     """
     Opera topology support multiple upper links per node.
     In (nb_node / nb_link) time slices, each link of every node connects (nb_node / nb_link) number of nodes
@@ -121,6 +121,9 @@ def opera(nb_node, nb_link, nodes=None, disable_last_ts=False, guardband=False):
         nodes: List of nodes (optional)
         disable_last_ts: Remove the last active time slice per port
         guardband: Insert guardband time slices where ports change connection.
+        shuffle: Shuffle the round-robin order, so that the links of each slice
+            form a well-mixed graph with short paths. False keeps the plain order.
+        seed: Seed of the shuffle. The same seed always gives the same schedule.
 
     Returns:
         List of circuits for the opera topology
@@ -134,7 +137,8 @@ def opera(nb_node, nb_link, nodes=None, disable_last_ts=False, guardband=False):
     # slice3: self loop
 
     # Randomize topo by shuffling topologies to different time slices
-    topo_randomize_ts(base_circuits)
+    if shuffle:
+        base_circuits = topo_randomize_ts(base_circuits, seed=seed)
 
     # To connect all nodes in nb_node / nb_link time slice, we merge time slices, as well as connections,
     # with the ratio of nb_link. The connections in (nb_link) time slices are achieved by nb_link links at one time slice.
@@ -177,7 +181,7 @@ def shale(nb_node, h, nodes=None, guardband=False):
     else:
         nb_node = len(nodes)
 
-    root = int(math.pow(nb_node, 1 / h))
+    root = round(nb_node ** (1 / h))
     assert root**h == nb_node, "number of nodes need to be the power of h"
 
     # Reshape nodes into an h-dimensional cube
@@ -365,12 +369,13 @@ def add_guardband(circuits):
 ##########################
 #    Helper functions    #
 ##########################
-def topo_randomize_ts(circuits: list):
+def topo_randomize_ts(circuits: list, seed=None):
     """
     Randomize connection order (time_slice -> connections mapping) for circuits.
 
     Args:
         circuits: List of circuits to randomize
+        seed: Seed of the shuffle. None gives a different order each time.
 
     Returns:
         List of randomized circuits
@@ -384,7 +389,7 @@ def topo_randomize_ts(circuits: list):
 
     time_slices = sorted(list(ts_set))
     shuffled = time_slices.copy()
-    random.shuffle(shuffled)
+    random.Random(seed).shuffle(shuffled)
 
     shuffled_circuits = []
     for ts, node1, node2, port1, port2 in circuits:

@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import networkx as nx
 from openoptics import OpticalTopo, OpticalRouting
-from openoptics.TimeFlowTable import Path
+from openoptics.TimeFlowTable import ANY, Path
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +202,7 @@ class TestRoutingVlb(unittest.TestCase):
                 self.assertEqual(p.steps[0].step_type, "port")
 
     def test_random_true_emits_sentinel_hop0(self):
-        """random=True should emit all-255 sentinel for hop0 on indirect paths."""
+        """random=True should emit ANY in every field for hop0 on indirect paths."""
         paths = OpticalRouting.routing_vlb(
             self.slice_to_topo, self.tor_to_ocs_port, random=True)
         indirect = [p for p in paths if len(p.steps) == 2]
@@ -210,9 +210,9 @@ class TestRoutingVlb(unittest.TestCase):
         for p in indirect:
             hop0 = p.steps[0]
             self.assertEqual(hop0.step_type, "port")
-            self.assertEqual(hop0.send_port, 255)
-            self.assertEqual(hop0.send_ts, 255)
-            self.assertEqual(hop0.cur_node, 255)
+            self.assertEqual(hop0.send_port, ANY)
+            self.assertEqual(hop0.send_ts, ANY)
+            self.assertEqual(hop0.cur_node, ANY)
 
     def test_random_false_emits_concrete_hop0(self):
         """random=False (default) should emit concrete port/ts for hop0."""
@@ -223,8 +223,8 @@ class TestRoutingVlb(unittest.TestCase):
         for p in indirect:
             hop0 = p.steps[0]
             self.assertEqual(hop0.step_type, "port")
-            self.assertNotEqual(hop0.send_port, 255)
-            self.assertNotEqual(hop0.send_ts, 255)
+            self.assertNotEqual(hop0.send_port, ANY)
+            self.assertNotEqual(hop0.send_ts, ANY)
 
     def test_random_direct_paths_unchanged(self):
         """random=True should not affect direct (1-hop) paths."""
@@ -298,7 +298,7 @@ class TestExtendPathsToAllTimeSlice(unittest.TestCase):
 
 def _opera_4node_1link_topo():
     """4-node, 1-link opera schedule with guardband slots."""
-    circuits = OpticalTopo.opera(nb_node=4, nb_link=1, guardband=True)
+    circuits = OpticalTopo.opera(nb_node=4, nb_link=1, guardband=True, shuffle=False)
     return _build_slice_to_topo(4, circuits)
 
 
@@ -554,6 +554,115 @@ class TestRoutingHohoOptimalSubstructure(unittest.TestCase):
             self.assertLessEqual(hoho_dur, direct_dur,
                 f"hoho worse than direct at ({tor}, cs={cs}, dst={dst}): "
                 f"hoho dur={hoho_dur}, direct dur={direct_dur}")
+
+
+
+# ---------------------------------------------------------------------------
+# routing_fastest
+# ---------------------------------------------------------------------------
+
+def _fastest_arrival(slice_to_topo, dst, max_hops):
+    """Brute force: (slices waited, hops in the last slice, all hops) from the
+    start of every (node, slice), by following every possible move forwards."""
+    nb_ts = len(slice_to_topo)
+    topo0 = slice_to_topo[0]
+    result = {}
+    for src in topo0.nodes():
+        for start in range(nb_ts):
+            states, best = {(src, 0): 0}, None      # (node, hops this slice) -> all hops
+            for wait in range(nb_ts * len(topo0)):
+                topo = slice_to_topo[(start + wait) % nb_ts]
+                for used in range(max_hops):
+                    for (node, hops), total in list(states.items()):
+                        if hops == used and node != dst:
+                            for peer in topo.neighbors(node):
+                                key = (peer, hops + 1)
+                                states[key] = min(total + 1, states.get(key, 10**9))
+                arrived = [(wait, h, total) for (n, h), total in states.items() if n == dst]
+                if arrived:
+                    best = min(arrived)
+                    break
+                after = {}
+                for (node, _), total in states.items():
+                    after[(node, 0)] = min(total, after.get((node, 0), 10**9))
+                states = after
+            result[(src, start)] = best
+    return result
+
+
+class TestRoutingFastest(unittest.TestCase):
+    SLICE, GUARD = 100, 10
+
+    def topologies(self):
+        for nodes, links, seed in ((8, 1, 1), (8, 2, 1), (12, 2, 5), (16, 4, 2)):
+            circuits = OpticalTopo.opera(nodes, links, seed=seed)
+            yield f"opera {nodes}x{links}", _build_slice_to_topo(nodes, circuits)
+        yield "opera with guardband slices", _opera_4node_2link_topo()
+        yield "shale 9x2", _build_slice_to_topo(9, OpticalTopo.shale(9, 2))
+        yield "static 12x3", _build_slice_to_topo(12, OpticalTopo.static_topo(12, 3))
+
+    def route(self, topo, max_hops):
+        return OpticalRouting.routing_fastest(
+            topo, self.SLICE, self.GUARD, (self.SLICE - self.GUARD) / max_hops)
+
+    def cost(self, path, topo, max_hops):
+        """Replay a path over the circuits; returns its (wait, last, total)."""
+        nb_ts = len(topo)
+        node, ts, wait, last = path.src, path.arrival_ts, 0, 0
+        for step in path.steps:
+            self.assertEqual(step.cur_node, node)
+            delta = (step.send_ts - ts) % nb_ts
+            if not delta and last == max_hops:      # the slice is used up
+                delta = nb_ts
+            if delta:
+                wait, ts, last = wait + delta, step.send_ts, 0
+            self.assertEqual(topo[ts][node][step.send_node]["port1"], step.send_port)
+            node, last = step.send_node, last + 1
+        self.assertEqual(node, path.dst)
+        return wait, last, len(path.steps)
+
+    def test_matches_brute_force(self):
+        for name, topo in self.topologies():
+            for max_hops in (1, 2, 3, 20):
+                with self.subTest(name, max_hops=max_hops):
+                    paths = self.route(topo, max_hops)
+                    got = {(p.dst, p.src, p.arrival_ts): self.cost(p, topo, max_hops)
+                           for p in paths}
+                    want = {(dst, *key): best for dst in topo[0].nodes()
+                            for key, best in _fastest_arrival(topo, dst, max_hops).items()
+                            if best is not None and key[0] != dst}
+                    self.assertEqual(got, want)
+
+    def test_per_hop_tables_reach_the_destination(self):
+        # A ToR looks up its own route, not the rest of the sender's.
+        for name, topo in self.topologies():
+            for max_hops in (1, 2, 3, 20):
+                with self.subTest(name, max_hops=max_hops):
+                    first = {(p.src, p.arrival_ts, p.dst): p.steps[0]
+                             for p in self.route(topo, max_hops)}
+                    for node, ts, dst in first:
+                        for _ in range(len(first)):
+                            if node == dst:
+                                break
+                            step = first[node, ts, dst]
+                            node, ts = step.send_node, step.send_ts
+                        self.assertEqual(node, dst)
+
+    def test_prefers_fewer_hops_in_the_last_slice(self):
+        # 0 -> 5 either takes 1 hop, waits, then 2 hops, or 2 hops, waits, 1 hop.
+        circuits = [[0, 0, 1, 0, 0], [0, 0, 2, 1, 0], [0, 2, 3, 1, 0],
+                    [1, 1, 4, 0, 0], [1, 4, 5, 1, 0], [1, 3, 5, 0, 1]]
+        topo = _build_slice_to_topo(6, circuits)
+        path = next(p for p in self.route(topo, 20)
+                    if (p.src, p.arrival_ts, p.dst) == (0, 0, 5))
+        self.assertEqual([s.send_node for s in path.steps], [2, 3, 5])
+
+    def test_rejects_impossible_timing(self):
+        topo = _rr_topo()
+        with self.assertRaisesRegex(ValueError, "No hop fits"):
+            OpticalRouting.routing_fastest(topo, 100, 10, 91)
+        with self.assertRaisesRegex(ValueError, "positive"):
+            OpticalRouting.routing_fastest(topo, 100, 10, 0)
 
 
 if __name__ == "__main__":
