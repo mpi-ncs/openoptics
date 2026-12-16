@@ -28,7 +28,7 @@ Under the hood, user configurations are converted to control plane programs and 
 Supported backends:
 - **Mininet** — full software emulation using BMv2 software switches and Mininet networks.
 - **Tofino** — deployment on Intel Tofino2 programmable switches (SDE 9.12.0). See [docs/tofino-backend.md](docs/tofino-backend.md).
-- **ns-3** — in-process packet-level simulation via ns-3's Python bindings. See [docs/ns3-backend.md](docs/ns3-backend.md).
+- **ns-3** — in-process packet-level simulation via ns-3's Python bindings, for networks of 100+ ToRs. See [docs/ns3-backend.md](docs/ns3-backend.md).
 
 # Quick Start
 
@@ -110,6 +110,8 @@ The installer records the chosen ns-3 checkout in `~/.openoptics/ns3_env.json`,
 so subsequent OpenOptics scripts pick it up automatically — no shell exports
 needed. To use `from ns import ns` directly outside OpenOptics, evaluate the
 exports the installer prints (or run `openoptics-install-ns3 --print-env-only ~/ns-3-dev`).
+
+After upgrading OpenOptics, run `openoptics-install-ns3` again to rebuild the C++ part.
 
 Already have an ns-3 checkout you want to reuse? Pass `--skip-clone`:
 

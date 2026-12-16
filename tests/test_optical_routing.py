@@ -558,10 +558,10 @@ class TestRoutingHohoOptimalSubstructure(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# routing_fastest
+# routing_earliest
 # ---------------------------------------------------------------------------
 
-def _fastest_arrival(slice_to_topo, dst, max_hops):
+def _earliest_arrival(slice_to_topo, dst, max_hops):
     """Brute force: (slices waited, hops in the last slice, all hops) from the
     start of every (node, slice), by following every possible move forwards."""
     nb_ts = len(slice_to_topo)
@@ -590,7 +590,7 @@ def _fastest_arrival(slice_to_topo, dst, max_hops):
     return result
 
 
-class TestRoutingFastest(unittest.TestCase):
+class TestRoutingEarliest(unittest.TestCase):
     SLICE, GUARD = 100, 10
 
     def topologies(self):
@@ -602,7 +602,7 @@ class TestRoutingFastest(unittest.TestCase):
         yield "static 12x3", _build_slice_to_topo(12, OpticalTopo.static_topo(12, 3))
 
     def route(self, topo, max_hops):
-        return OpticalRouting.routing_fastest(
+        return OpticalRouting.routing_earliest(
             topo, self.SLICE, self.GUARD, (self.SLICE - self.GUARD) / max_hops)
 
     def cost(self, path, topo, max_hops):
@@ -629,7 +629,7 @@ class TestRoutingFastest(unittest.TestCase):
                     got = {(p.dst, p.src, p.arrival_ts): self.cost(p, topo, max_hops)
                            for p in paths}
                     want = {(dst, *key): best for dst in topo[0].nodes()
-                            for key, best in _fastest_arrival(topo, dst, max_hops).items()
+                            for key, best in _earliest_arrival(topo, dst, max_hops).items()
                             if best is not None and key[0] != dst}
                     self.assertEqual(got, want)
 
@@ -670,7 +670,7 @@ class TestRoutingFastest(unittest.TestCase):
     def test_a_hop_that_fits_exactly_counts(self):
         # 0.3 / 0.1 is 2.9999999999999996 in floating point.
         circuits = [[0, 0, 1, 0, 0], [0, 1, 2, 1, 0], [0, 2, 3, 1, 0], [1, 0, 3, 0, 1]]
-        paths = OpticalRouting.routing_fastest(
+        paths = OpticalRouting.routing_earliest(
             _build_slice_to_topo(4, circuits), 0.3, 0, 0.1)
         path = next(p for p in paths if (p.src, p.arrival_ts, p.dst) == (0, 0, 3))
         self.assertEqual([s.send_ts for s in path.steps], [0, 0, 0])
@@ -686,9 +686,9 @@ class TestRoutingFastest(unittest.TestCase):
     def test_rejects_impossible_timing(self):
         topo = _rr_topo()
         with self.assertRaisesRegex(ValueError, "No hop fits"):
-            OpticalRouting.routing_fastest(topo, 100, 10, 91)
+            OpticalRouting.routing_earliest(topo, 100, 10, 91)
         with self.assertRaisesRegex(ValueError, "positive"):
-            OpticalRouting.routing_fastest(topo, 100, 10, 0)
+            OpticalRouting.routing_earliest(topo, 100, 10, 0)
 
 
 if __name__ == "__main__":

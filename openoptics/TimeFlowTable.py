@@ -10,9 +10,9 @@
 
 from typing import List, Union
 
-# "Any" in a slice, port or node field: skip the node check, send by node, or
-# pick a random port. Larger than any real number. Mininet and Tofino write it as 255
-# (see base.encode_any).
+#: "Any" in a slice, port or node field: skip the node check, send by node, or
+#: pick a random port. Larger than any real number; Mininet and Tofino write it
+#: as 255.
 ANY = 0xFFFFFFFF
 
 # Time flow table related classes:

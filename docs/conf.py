@@ -4,6 +4,7 @@
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -15,7 +16,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 project = "OpenOptics"
 copyright = "2025, Network and Cloud Systems Group, MPI-INF"
 author = "Yiming Lei"
-version = "0.0.2"
+with open(os.path.join(os.path.dirname(__file__), "..", "pyproject.toml")) as f:
+    version = release = re.search(r'^version = "(.+)"', f.read(), re.MULTILINE).group(1)
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration

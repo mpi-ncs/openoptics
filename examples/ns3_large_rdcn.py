@@ -1,6 +1,6 @@
 """Larger optical DCNs in ns-3, about 100 ToRs each.
 
-    python3 examples/ns3_large_rdcn.py opera-fastest
+    python3 examples/ns3_large_rdcn.py opera-earliest
     python3 examples/ns3_large_rdcn.py opera-hoho --load 0.1
     python3 examples/ns3_large_rdcn.py opera-direct --nodes 64 --links 4
 
@@ -11,7 +11,7 @@ Networks (``--nodes`` x ``--links``, default size in brackets):
     static         random regular graph, no reconfiguration (108 x 6)
     opera-direct   Opera schedule, wait for the direct circuit (108 x 6)
     opera-hoho     Opera schedule, fewest waiting slices (108 x 6)
-    opera-fastest  Opera schedule, earliest arrival, counting hops too (108 x 6)
+    opera-earliest Opera schedule, earliest arrival, counting hops too (108 x 6)
     shale-hoho     Shale grid, fewest waiting slices (100 x 2)
 
 Multi-hop routing on Opera at 108 ToRs needs about 3 GB of memory and a minute
@@ -38,8 +38,8 @@ WIRE_OVERHEAD = 30              # UDP + IP + PPP headers
 HOP_LATENCY_US = 1514 * 8 / (LINK_GBPS * 1e3) + 2 * LINK_DELAY_US
 
 
-def routing_fastest(topo):
-    return OpticalRouting.routing_fastest(
+def routing_earliest(topo):
+    return OpticalRouting.routing_earliest(
         topo, slice_duration_us=SLICE_US, guardband_us=GUARDBAND_US,
         hop_latency_us=HOP_LATENCY_US)
 
@@ -49,7 +49,7 @@ NETWORKS = {
     "static": (108, 6, OpticalTopo.static_topo, OpticalRouting.routing_ksp),
     "opera-direct": (108, 6, OpticalTopo.opera, OpticalRouting.routing_direct),
     "opera-hoho": (108, 6, OpticalTopo.opera, OpticalRouting.routing_hoho),
-    "opera-fastest": (108, 6, OpticalTopo.opera, routing_fastest),
+    "opera-earliest": (108, 6, OpticalTopo.opera, routing_earliest),
     "shale-hoho": (100, 2, OpticalTopo.shale, OpticalRouting.routing_hoho),
 }
 
@@ -89,7 +89,7 @@ if __name__ == "__main__":
         link_delay_us=LINK_DELAY_US,
         # With several hops per slice, some packets arrive too late for their
         # slice. Without this they wait a whole cycle.
-        admission_control=args.network.endswith(("hoho", "fastest")),
+        admission_control=args.network.endswith(("hoho", "earliest")),
         use_webserver=False,
         simulation_stop_s=probe_end_s + 2 * cycle_s + 0.001,
     )

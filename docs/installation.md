@@ -90,6 +90,9 @@ environment output:
 eval "$(openoptics-install-ns3 --print-env-only ~/ns-3-dev)"
 ```
 
+After upgrading OpenOptics, run `openoptics-install-ns3` again to rebuild the
+C++ part.
+
 Common installer variants:
 
 ```bash
