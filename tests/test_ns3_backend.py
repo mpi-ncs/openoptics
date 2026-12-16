@@ -117,48 +117,6 @@ class InstallCliTests(unittest.TestCase):
             )
 
 
-class OcsPortEncodingTests(unittest.TestCase):
-    """The ns-3 backend's OCS port index must match Toolbox's encoding.
-
-    Toolbox emits schedule entries via
-    ``BaseNetwork.cal_node_port_to_ocs_port(node_id, port_id) =
-    port_id * nb_node + node_id`` (port-major). If the ns-3 side registers
-    OCS devices in a different order, nb_link>1 topologies silently
-    misroute packets. This is a pure-Python guard so the encoding break
-    is caught even in CI environments without ns-3 bindings.
-    """
-
-    def test_encoding_matches_toolbox(self):
-        from openoptics.Toolbox import BaseNetwork
-        from openoptics.backends.ns3.backend import ocs_port_index
-        from tests.helpers import FakeBackend
-
-        for nb_node, nb_link in [(2, 1), (4, 1), (4, 2), (8, 3)]:
-            backend = FakeBackend(nb_node=nb_node)
-            with patch(
-                "openoptics.Toolbox.create_backend", return_value=backend
-            ):
-                net = BaseNetwork(
-                    name="enc",
-                    backend="Mininet",   # irrelevant; FakeBackend intercepts
-                    nb_node=nb_node,
-                    nb_link=nb_link,
-                    time_slice_duration_us=10_000,
-                    use_webserver=False,
-                )
-            for tor_id in range(nb_node):
-                for link_id in range(nb_link):
-                    self.assertEqual(
-                        net.cal_node_port_to_ocs_port(tor_id, link_id),
-                        ocs_port_index(tor_id, link_id, nb_node),
-                        msg=(
-                            f"Toolbox vs ns-3 OCS port index disagree at "
-                            f"(nb_node={nb_node}, nb_link={nb_link}, "
-                            f"tor={tor_id}, link={link_id})"
-                        ),
-                    )
-
-
 @skip_if_no_ns3
 class BackendSetupTests(unittest.TestCase):
     """Surface-level properties of a freshly set-up ns-3 backend."""

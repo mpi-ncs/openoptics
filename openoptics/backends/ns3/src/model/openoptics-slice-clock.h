@@ -19,8 +19,8 @@ namespace ns3
 namespace openoptics
 {
 
-// The one definition of slices, guardband and "fits", shared by the ToR and
-// the optical switch so the two cannot disagree.
+// Slices, guardband and what fits in them. Used by the ToR, the optical switch
+// and the Python backend.
 //
 //   slice k:   |<-------- light -------->|<- guardband ->|
 //           Start(k)                 LightEnd(k)     Start(k+1)
@@ -64,6 +64,12 @@ class SliceClock
     Time LaunchBudget(Time prop) const
     {
         return NanoSeconds(m_slice - m_guardband) - prop;
+    }
+
+    // Could a packet with this transmission time ever be sent?
+    bool CanEverFit(Time wire, Time prop) const
+    {
+        return !IsGated() || wire <= LaunchBudget(prop);
     }
 
     // Schedule slot used to route a packet arriving at a ToR at ``t``: the

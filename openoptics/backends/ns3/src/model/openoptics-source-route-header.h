@@ -45,6 +45,9 @@ class OpenOpticsSourceRouteHeader : public Header
     // routing algorithms.
     static constexpr uint8_t kMaxHops = 16;
 
+    // [hop_count:1][current_idx:1], then three u32 per hop.
+    static constexpr uint32_t BytesFor(uint32_t hops) { return 2 + 12 * hops; }
+
     // Plain struct (not an ns-3 type) — trivial across the cppyy boundary.
     struct Hop
     {

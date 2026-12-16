@@ -4,7 +4,7 @@
 # License: Creative Commons NC BY SA 4.0
 #
 # ToR switch tests. Each one targets a way the switch can go wrong; see
-# docs/design/ns3-switch-architecture.md, section 5.
+# docs/design/ns3-switch-architecture.md.
 #
 # The default rig has 3 slices of 100 us, a 1 Gbps uplink and 1 us of
 # propagation. The default packet takes exactly 1000 ns to send, so one slice
@@ -87,10 +87,6 @@ class SharedBufferTests(unittest.TestCase):
         buf = self.make(100_000, 3)
         self.assertTrue(buf.Reserve(0, 100_000 - 2 * 4096))
         self.assertFalse(buf.Reserve(0, 1))
-
-    def test_full_pool_leaves_every_other_port_its_guarantee(self):
-        buf = self.make(100_000, 3)
-        self.assertTrue(buf.Reserve(0, 100_000 - 2 * 4096))
         for port in (1, 2):
             self.assertTrue(buf.Reserve(port, 4096))
             self.assertFalse(buf.Reserve(port, 1))
@@ -452,6 +448,25 @@ class RoutingTests(RigTest):
         self.assertEqual(counts[1], 0)
         self.assertEqual(sum(counts), 100)
         self.assertGreater(min(counts[0], counts[2]), 20)
+
+    def test_random_hop_follows_changes_to_the_circuits(self):
+        rig = Rig(uplinks=3, slice_us=1_000)
+
+        def uplinks_used(at_ns):
+            before = [len(p) for p in rig.out]
+            for i in range(50):
+                rig.feed_raw(at_ns - int(rig.ns.Simulator.Now().GetNanoSeconds()) + i,
+                             self.sr_packet(1, [(255, 255, 255)]))
+            rig.run_until(at_ns + 200_000)
+            return [i for i, p in enumerate(rig.out) if len(p) > before[i]]
+
+        rig.tor.AddCalPortSliceToNode(4, 0, 0, 0)
+        self.assertEqual(uplinks_used(1_000), [0])
+        rig.tor.AddCalPortSliceToNode(5, 0, 2, 0)
+        self.assertEqual(uplinks_used(300_000), [0, 2])
+        rig.tor.ClearCalPortSliceToNode()
+        self.assertEqual(uplinks_used(600_000), [])
+        self.assertEqual(rig.drops(), {"NO_ROUTE": 50})
 
     # -- admission control --
 

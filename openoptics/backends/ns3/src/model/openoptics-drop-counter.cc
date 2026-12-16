@@ -9,6 +9,7 @@
 #include "openoptics-drop-counter.h"
 
 #include "openoptics-header.h"
+#include "openoptics-source-route-header.h"
 
 #include "ns3/ipv4-address.h"
 
@@ -46,17 +47,18 @@ DropCounter::Record(DropReason reason, Ptr<const Packet> packet, bool tunnelled)
 {
     ++m_counts[static_cast<std::size_t>(reason)];
 
-    // Room for OpenOptics (12) + source route (2 + 255*12 at worst, though 16
-    // hops is the cap) + the longest IPv4 header (60) + ports (4).
-    uint8_t buf[12 + 2 + 16 * 12 + 60 + 4];
+    using SourceRoute = OpenOpticsSourceRouteHeader;
+    constexpr uint32_t kIpv4AndPorts = 60 + 4; // longest IPv4 header + ports
+    uint8_t buf[OpenOpticsHeader::kBytes + SourceRoute::BytesFor(SourceRoute::kMaxHops) +
+                kIpv4AndPorts];
     const uint32_t n = packet->CopyData(buf, sizeof(buf));
     uint32_t ip = 0;
     if (tunnelled)
     {
-        ip = 12;
-        if (n > 12 && buf[0] == OpenOpticsHeader::kSourceRouted)
+        ip = OpenOpticsHeader::kBytes;
+        if (n > ip && buf[0] == OpenOpticsHeader::kSourceRouted)
         {
-            ip += 2 + static_cast<uint32_t>(buf[12]) * 12;
+            ip += SourceRoute::BytesFor(buf[ip]);
         }
     }
     if (n < ip + 20 || (buf[ip] >> 4) != 4)

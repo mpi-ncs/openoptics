@@ -106,15 +106,6 @@ _IGNORED_TABLES = {
 }
 
 
-def ocs_port_index(tor_id: int, link_id: int, nb_node: int) -> int:
-    """Flat OCS port index for (tor_id, link_id).
-
-    Matches Toolbox's port-major encoding ``port_id * nb_node + node_id``
-    (see :meth:`BaseNetwork.cal_node_port_to_ocs_port`).
-    """
-    return link_id * nb_node + tor_id
-
-
 # Shared packet memory per ToR: 64 MB, as on a Tofino 2.
 DEFAULT_CQ_BUFFER_BYTES = 64_000_000
 
@@ -198,8 +189,8 @@ class Ns3Backend(BackendBase):
         self._optical_switch = None                   # openoptics::OpticalSwitch
         self._tor_switches: Dict[int, object] = {}    # tor_id -> openoptics::TorSwitch
         self._uplink_rate = None                      # ns3::DataRate
-        # tor_id -> {(dst, arrival_ts): number of hops}
-        self._source_route_hops: Dict[int, Dict[Tuple[int, int], int]] = {}
+        # See _route_limit(); None after the source routes change.
+        self._cached_route_limit: Optional[Tuple[int, int]] = None
         self._host_iface_addrs: List[str] = []        # "10.0.{i}.1" per host
         self._ip_to_tor: Dict[str, int] = {}
 
@@ -319,7 +310,7 @@ class Ns3Backend(BackendBase):
         # ns-3 aborts if a retry hands out the same addresses again.
         ocs_tor_link_bw_mbps = int(round(ocs_tor_link_bw_gbps * 1000))
         self._uplink_rate = ns.DataRate(f"{ocs_tor_link_bw_mbps}Mbps")
-        self._check_what_fits_in_a_slice()
+        self._warn_if_slice_too_short(self._nb_time_slices)
 
         self._build_topology(
             nb_node=nb_node,
@@ -340,89 +331,74 @@ class Ns3Backend(BackendBase):
     # Packets too big to cross the optical switch within one slice
     # ------------------------------------------------------------------
 
-    def _tunnel_header_bytes(self, sr_hops: int = 0) -> int:
-        oo = self._ns.openoptics
-        size = int(oo.OpenOpticsHeader().GetSerializedSize())
+    def _largest_packet(self, sr_hops: int = 0, nb_time_slices: Optional[int] = None) -> int:
+        """Largest IP packet, up to the host MTU, that can ever cross the
+        optical switch on a source route of ``sr_hops`` hops (0: per-hop)."""
+        ns, oo = self._ns, self._ns.openoptics
+        clock = oo.SliceClock()
+        clock.SetSliceDuration(ns.MicroSeconds(self._slice_duration_us))
+        clock.SetGuardband(ns.MicroSeconds(self._guardband_us))
+        clock.SetNumSlices(nb_time_slices or self._nb_time_slices)
+        prop = ns.MicroSeconds(self._ocs_link_delay_us)
+        headers = oo.OpenOpticsHeader.kBytes
         if sr_hops:
-            # [hop_count:1][current_idx:1] + 12 bytes per hop
-            size += 2 + 12 * sr_hops
-        return size
+            headers += oo.OpenOpticsSourceRouteHeader.BytesFor(sr_hops)
 
-    def _fits_one_slice(self, ip_bytes: int, sr_hops: int = 0) -> bool:
-        """Can an IP packet of this size ever be sent on an uplink?
-
-        Uses the switch's own ``WireTime`` so the answer always matches what
-        the ToR does (``TOO_BIG_FOR_SLICE``).
-        """
-        if not self._is_gated():
-            return True
-        budget_us = (
-            self._slice_duration_us - self._guardband_us - self._ocs_link_delay_us
-        )
-        wire = self._ns.openoptics.WireTime(
-            self._uplink_rate, ip_bytes + self._tunnel_header_bytes(sr_hops)
-        )
-        return int(wire.GetNanoSeconds()) <= budget_us * 1000
-
-    def _largest_fitting_packet(self, sr_hops: int = 0) -> int:
-        """Largest IP packet up to the host MTU that fits, or 0."""
         lo, hi = 0, _HOST_MTU_BYTES
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            if self._fits_one_slice(mid, sr_hops):
+            if clock.CanEverFit(oo.WireTime(self._uplink_rate, mid + headers), prop):
                 lo = mid
             else:
                 hi = mid - 1
         return lo
 
-    def _is_gated(self) -> bool:
-        """False if slice boundaries never stop traffic (see SliceClock)."""
-        return self._nb_time_slices > 1 or self._guardband_us > 0
+    def _route_limit(self) -> Tuple[int, int]:
+        """(longest source route in hops, largest IP packet it can carry)."""
+        if self._cached_route_limit is None:
+            hops = max(int(tor.GetLongestSourceRoute())
+                       for tor in self._tor_switches.values())
+            self._cached_route_limit = hops, self._largest_packet(hops)
+        return self._cached_route_limit
 
-    def _check_what_fits_in_a_slice(self) -> None:
-        """Warn at setup about slices too short for any, or some, packets."""
-        self._largest_fitting = self._largest_fitting_packet()
-        overhead_us = self._guardband_us + self._ocs_link_delay_us
-        if self._is_gated() and overhead_us >= self._slice_duration_us:
+    def _warn_if_slice_too_short(self, nb_time_slices: int) -> None:
+        largest = self._largest_packet(nb_time_slices=nb_time_slices)
+        if largest == _HOST_MTU_BYTES:
+            return
+        if self._guardband_us + self._ocs_link_delay_us >= self._slice_duration_us:
             warn_if_overhead_exhausts_slice(
                 guardband_us=self._guardband_us,
                 slice_duration_us=self._slice_duration_us,
                 link_delay_us=self._ocs_link_delay_us,
                 backend_name="ns3",
             )
-        elif self._largest_fitting < _HOST_MTU_BYTES:
-            warnings.warn(
-                f"[ns3] a full-size {_HOST_MTU_BYTES}-byte IP packet can never be "
-                f"sent within one time slice; the largest that can is "
-                f"{self._largest_fitting} bytes. Bigger packets will be dropped (TOO_BIG_FOR_SLICE). "
-                f"Increase time_slice_duration_us or ocs_tor_link_bw_gbps, or "
-                f"reduce guardband_us or ocs_link_delay_us.",
-                RuntimeWarning,
-                stacklevel=3,
-            )
+            return
+        warnings.warn(
+            f"[ns3] a full-size {_HOST_MTU_BYTES}-byte IP packet can never be "
+            f"sent within one time slice; the largest that can is {largest} "
+            f"bytes. Bigger packets will be dropped (TOO_BIG_FOR_SLICE). "
+            f"Increase time_slice_duration_us or ocs_tor_link_bw_gbps, or "
+            f"reduce guardband_us or ocs_link_delay_us.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
 
-    def _warn_if_udp_packet_never_fits(
+    def _warn_if_udp_packet_too_big(
         self, src: int, dst: int, packet_size_bytes: int
     ) -> None:
         # Larger datagrams are split by the host into MTU-size IP packets.
         ip_bytes = min(packet_size_bytes + _UDP_IP_HEADER_BYTES, _HOST_MTU_BYTES)
-        if self._fits_one_slice(ip_bytes, self.max_source_route_hops):
-            return  # fits whatever the routes: skip the slower lookup per flow
-        sr_hops = self._longest_source_route()
-        if not self._fits_one_slice(ip_bytes, sr_hops):
-            largest = self._largest_fitting_packet(sr_hops) - _UDP_IP_HEADER_BYTES
+        hops, largest = self._route_limit()
+        if ip_bytes > largest:
+            where = f" on a {hops}-hop source route, the longest loaded" if hops else ""
             warnings.warn(
                 f"[ns3] UDP flow h{src} -> h{dst}: packet_size_bytes="
                 f"{packet_size_bytes} is too big to be sent within one time "
-                f"slice, so its packets will be dropped (TOO_BIG_FOR_SLICE). "
-                f"The largest that fits is {max(0, largest)}.",
+                f"slice{where}. Such packets are dropped (TOO_BIG_FOR_SLICE). "
+                f"The largest that fits is {max(0, largest - _UDP_IP_HEADER_BYTES)}.",
                 RuntimeWarning,
                 stacklevel=4,
             )
-
-    def _longest_source_route(self) -> int:
-        return max((hops for routes in self._source_route_hops.values()
-                    for hops in routes.values()), default=0)
 
     def set_nb_time_slices(self, nb_time_slices: int) -> None:
         if self._ns is None:
@@ -435,20 +411,16 @@ class Ns3Backend(BackendBase):
                 f"Deploy this topology before the run starts, or keep the "
                 f"number of slices the same."
             )
-        # Warnings first: with ``-W error`` they raise, and must change nothing.
-        old = self._nb_time_slices, self._largest_fitting
+        # Everything that can raise (warnings can, with ``-W error``) comes
+        # before the first change.
+        warn_if_static_with_guardband(
+            nb_time_slices=nb_time_slices,
+            guardband_us=self._guardband_us,
+            slice_duration_us=self._slice_duration_us,
+        )
+        self._warn_if_slice_too_short(nb_time_slices)
+
         self._nb_time_slices = nb_time_slices
-        try:
-            warn_if_static_with_guardband(
-                nb_time_slices=nb_time_slices,
-                guardband_us=self._guardband_us,
-                slice_duration_us=self._slice_duration_us,
-                stacklevel=4,
-            )
-            self._check_what_fits_in_a_slice()
-        except BaseException:
-            self._nb_time_slices, self._largest_fitting = old
-            raise
         self._optical_switch.SetNumSlices(nb_time_slices)
         for tor in self._tor_switches.values():
             tor.SetNumSlices(nb_time_slices)
@@ -456,7 +428,7 @@ class Ns3Backend(BackendBase):
             tor.ClearPerHop()
             tor.ClearSourceRouting()
             tor.ClearCalPortSliceToNode()
-        self._source_route_hops.clear()
+        self._cached_route_limit = None
 
     def get_switch(self, name: str) -> SwitchHandle:
         return self._switch_handles[name]
@@ -510,7 +482,7 @@ class Ns3Backend(BackendBase):
                 app.ClearArriveAtDst()
             elif table == "add_source_routing_entries":
                 app.ClearSourceRouting()
-                self._source_route_hops.pop(tor_id, None)
+                self._cached_route_limit = None
             elif table == "cal_port_slice_to_node":
                 app.ClearCalPortSliceToNode()
             # Other tables (e.g. verify_desired_node) aren't materialized.
@@ -558,9 +530,7 @@ class Ns3Backend(BackendBase):
         # Stats consumers like InstalledTraffic.stats() read from the
         # snapshot and don't need the simulator alive.
         self._flow_stats_records = self._snapshot_flow_stats()
-        self._largest_fitting = self._largest_fitting_packet(
-            self._longest_source_route()
-        )
+        self._route_limit()  # the report needs it, also after stop()
 
         self.print_report()
 
@@ -657,10 +627,10 @@ class Ns3Backend(BackendBase):
         if drops.get("TOO_BIG_FOR_SLICE"):
             print(f"  WARNING: {drops['TOO_BIG_FOR_SLICE']} packets were too big to "
                   f"be sent within one time slice.")
-            print(f"           The largest IP packet that fits is "
-                  f"{self._largest_fitting} bytes"
-                  + (" on the longest source route."
-                     if self._longest_source_route() else "."))
+            hops, largest = self._route_limit()
+            where = f" on the longest source route ({hops} hops)" if hops else ""
+            print(f"           The largest IP packet that fits is {largest} "
+                  f"bytes{where}.")
 
         # ---- Flow-level end-to-end ----
         if not self._flow_stats_records:
@@ -961,7 +931,7 @@ class Ns3Backend(BackendBase):
             factory = "ns3::TcpSocketFactory"
         elif protocol_name == "udp":
             factory = "ns3::UdpSocketFactory"
-            self._warn_if_udp_packet_never_fits(src, dst, int(packet_size_bytes))
+            self._warn_if_udp_packet_too_big(src, dst, int(packet_size_bytes))
         else:
             raise ValueError("protocol must be 'tcp' or 'udp'")
 
@@ -1035,7 +1005,7 @@ class Ns3Backend(BackendBase):
         if ns is None:
             raise RuntimeError("traffic installer called before setup()")
         self._validate_traffic_endpoints(src, dst)
-        self._warn_if_udp_packet_never_fits(src, dst, int(packet_size_bytes))
+        self._warn_if_udp_packet_too_big(src, dst, int(packet_size_bytes))
 
         server = (
             ns.UdpEchoServerHelper(port)
@@ -1470,8 +1440,7 @@ class Ns3Backend(BackendBase):
             dst = int(entry.match_keys["dst"])
             arrival_ts = int(entry.match_keys["arrival_ts"])
             hops_raw = entry.action_params["hops"]
-            routes = self._source_route_hops.setdefault(tor_id, {})
-            routes[dst, arrival_ts] = len(hops_raw)
+            self._cached_route_limit = None
             # Explicit std::vector<Hop> — cppyy can convert Python lists
             # of struct-typed items, but spelling the type out makes the
             # wire format obvious.

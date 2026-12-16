@@ -68,7 +68,6 @@ class SharedBuffer
         m_total -= bytes;
     }
 
-    uint64_t Capacity() const { return m_capacity; }
     uint64_t Used() const { return m_total; }
     uint64_t Peak() const { return m_peak; }
 

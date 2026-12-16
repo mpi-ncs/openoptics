@@ -45,7 +45,6 @@ def warn_if_static_with_guardband(
     nb_time_slices: int,
     guardband_us: int,
     slice_duration_us: int,
-    stacklevel: int = 3,
 ) -> None:
     """Warn if a guardband stops traffic although the circuits never change."""
     if nb_time_slices == 1 and guardband_us > 0:
@@ -55,7 +54,7 @@ def warn_if_static_with_guardband(
             f"for that long in every {slice_duration_us} us. Set "
             f"guardband_us=0 for a static topology.",
             RuntimeWarning,
-            stacklevel=stacklevel,
+            stacklevel=4,  # the caller of BaseNetwork.deploy_topo()
         )
 
 
@@ -141,8 +140,8 @@ class BackendBase(ABC):
         """The topology was redeployed with a different number of time slices.
 
         Called by :meth:`BaseNetwork.deploy_topo` before it loads the new
-        schedule. If the number cannot change, raise and leave the switches as
-        they were. Default: no-op, the switches keep the number they were set up
+        schedule. If the number cannot change, raise before changing anything.
+        Default: no-op, the switches keep the number they were set up
         with. The ns-3 backend overrides this.
         """
 

@@ -43,6 +43,8 @@ class OpenOpticsHeader : public Header
         kSourceRouted = 1,
     };
 
+    static constexpr uint32_t kBytes = 12;
+
     OpenOpticsHeader();
     OpenOpticsHeader(uint32_t dst_node, uint32_t arrival_ts);
 

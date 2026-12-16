@@ -40,8 +40,8 @@ namespace openoptics
 //                             |
 //              SharedBuffer --+-- SliceClock
 //
-// The node must not have an IP stack: the switch has to be the only sender on
-// its devices. See docs/design/ns3-switch-architecture.md.
+// The node must not have an IP stack: it would also send on these devices.
+// See docs/design/ns3-switch-architecture.md.
 class TorSwitch : public Object
 {
   public:
@@ -74,13 +74,14 @@ class TorSwitch : public Object
     void ClearIpToDst() { m_forwarder.ipToDst.clear(); }
     void ClearArriveAtDst() { m_forwarder.arriveAtDst.clear(); }
     void ClearPerHop() { m_forwarder.perHop.clear(); }
-    void ClearCalPortSliceToNode() { m_forwarder.directToNode.clear(); }
+    void ClearCalPortSliceToNode() { m_forwarder.ClearDirectToNode(); }
     void ClearSourceRouting() { m_forwarder.sourceRoutes.clear(); }
     std::size_t GetIpToDstEntryCount() const { return m_forwarder.ipToDst.size(); }
     std::size_t GetArriveAtDstEntryCount() const { return m_forwarder.arriveAtDst.size(); }
     std::size_t GetPerHopEntryCount() const { return m_forwarder.perHop.size(); }
-    std::size_t GetCalPortSliceToNodeEntryCount() const { return m_forwarder.directToNode.size(); }
+    std::size_t GetCalPortSliceToNodeEntryCount() const { return m_forwarder.DirectToNodeCount(); }
     std::size_t GetSourceRoutingEntryCount() const { return m_forwarder.sourceRoutes.size(); }
+    uint32_t GetLongestSourceRoute() const { return m_forwarder.LongestSourceRoute(); }
 
     // --- Counters ---
     // At any time:
@@ -114,9 +115,6 @@ class TorSwitch : public Object
                                                 uint64_t /*peak_queue_depth*/,
                                                 uint64_t /*total_queue_bytes*/,
                                                 uint64_t /*peak_queue_bytes*/,
-                                                uint64_t /*buffer_full_drops*/,
-                                                uint64_t /*from_host*/,
-                                                uint64_t /*from_uplink*/,
                                                 uint64_t /*held*/)>;
     void SetSnapshotListener(SnapshotListener fn) { m_snapshotListener = std::move(fn); }
 

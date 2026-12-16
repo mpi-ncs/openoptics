@@ -79,7 +79,7 @@ EgressPort::Enqueue(Ptr<Packet> packet, uint32_t queue)
     }
     const uint32_t bytes = packet->GetSize();
     const Time wire = WireTime(m_rate, bytes);
-    if (IsGated() && wire > m_clock->LaunchBudget(m_prop))
+    if (m_clock && !m_clock->CanEverFit(wire, m_prop))
     {
         // Would sit at the head forever and block everything behind it.
         m_onDrop(DropReason::TOO_BIG_FOR_SLICE, packet);

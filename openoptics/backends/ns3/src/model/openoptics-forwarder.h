@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -70,16 +69,21 @@ class Forwarder
     Decision FromUplink(Ptr<const Packet> tunnelled, uint32_t slot);
 
     // Tables.
-    std::unordered_map<std::string, uint32_t> ipToDst;
+    std::unordered_map<uint32_t, uint32_t> ipToDst;     // IPv4 address -> dst node
     std::unordered_map<uint32_t, uint32_t> arriveAtDst; // dst node -> host port
     struct Route
     {
         uint32_t port;
         uint32_t slot;
     };
-    std::unordered_map<uint64_t, Route> perHop;       // (dst, arrival slot)
-    std::unordered_map<uint64_t, Route> directToNode; // cal_port_slice_to_node
+    std::unordered_map<uint64_t, Route> perHop; // (dst, arrival slot)
     std::unordered_map<uint64_t, std::vector<Hop>> sourceRoutes;
+    uint32_t LongestSourceRoute() const; // hops; 0 if there are none
+
+    // cal_port_slice_to_node: the next direct circuit to a node.
+    void AddDirectToNode(uint32_t dst, uint32_t arrival_slot, Route route);
+    void ClearDirectToNode();
+    std::size_t DirectToNodeCount() const { return m_directToNode.size(); }
 
     static uint64_t Key(uint32_t dst, uint32_t slot)
     {
@@ -89,9 +93,11 @@ class Forwarder
   private:
     Decision PerHop(Ptr<Packet> ip_packet, uint32_t dst, uint32_t slot);
     Decision ResolveHop(const Hop& hop, uint32_t slot);
-    // Uplinks with a circuit in ``slot``, according to directToNode.
-    std::vector<uint32_t> LitUplinks(uint32_t slot) const;
+    // Uplinks with a circuit in ``slot``, in ascending order.
+    const std::vector<uint32_t>& LitUplinks(uint32_t slot);
 
+    std::unordered_map<uint64_t, Route> m_directToNode;
+    std::vector<std::vector<uint32_t>> m_lit; // by slot; built on first use
     uint32_t m_torId = 0;
     uint32_t m_numSlots = 1;
     uint32_t m_numUplinks = 0;

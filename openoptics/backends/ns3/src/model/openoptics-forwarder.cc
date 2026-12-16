@@ -8,8 +8,10 @@
 
 #include "openoptics-forwarder.h"
 
+#include "ns3/ipv4-address.h"
+
 #include <algorithm>
-#include <sstream>
+#include <set>
 
 namespace ns3
 {
@@ -56,9 +58,7 @@ Forwarder::FromHost(Ptr<const Packet> ip_packet, uint32_t slot)
     {
         return Drop(DropReason::BAD_HEADER);
     }
-    std::ostringstream dotted;
-    dotted << +ip[16] << '.' << +ip[17] << '.' << +ip[18] << '.' << +ip[19];
-    auto dstIt = ipToDst.find(dotted.str());
+    auto dstIt = ipToDst.find(Ipv4Address::Deserialize(&ip[16]).Get());
     if (dstIt == ipToDst.end())
     {
         return Drop(DropReason::UNKNOWN_DESTINATION);
@@ -109,10 +109,9 @@ Decision
 Forwarder::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
 {
     // Check sizes against the bytes present before removing any header.
-    uint8_t head[14] = {0};
+    constexpr uint32_t oo_size = OpenOpticsHeader::kBytes;
+    uint8_t head[oo_size + 1] = {0};
     const uint32_t n = tunnelled->CopyData(head, sizeof(head));
-    OpenOpticsHeader oo;
-    const uint32_t oo_size = oo.GetSerializedSize();
     if (n < oo_size)
     {
         return Drop(DropReason::BAD_HEADER);
@@ -121,13 +120,14 @@ Forwarder::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
     {
         const uint32_t hops = head[oo_size];
         if (n < sizeof(head) || hops > OpenOpticsSourceRouteHeader::kMaxHops ||
-            tunnelled->GetSize() < oo_size + 2 + hops * 12)
+            tunnelled->GetSize() < oo_size + OpenOpticsSourceRouteHeader::BytesFor(hops))
         {
             return Drop(DropReason::BAD_HEADER);
         }
     }
 
     Ptr<Packet> packet = tunnelled->Copy();
+    OpenOpticsHeader oo;
     packet->RemoveHeader(oo);
     const uint32_t dst = oo.GetDstNode();
 
@@ -161,7 +161,7 @@ Forwarder::PerHop(Ptr<Packet> ip_packet, uint32_t dst, uint32_t slot)
 {
     const Route* chosen = nullptr;
     uint32_t chosen_slot = slot;
-    const uint32_t bytes = ip_packet->GetSize() + OpenOpticsHeader().GetSerializedSize();
+    const uint32_t bytes = ip_packet->GetSize() + OpenOpticsHeader::kBytes;
     for (uint32_t wait = 0; wait < m_numSlots; ++wait)
     {
         const uint32_t s = (slot + wait) % m_numSlots;
@@ -218,14 +218,14 @@ Forwarder::ResolveHop(const Hop& hop, uint32_t slot)
         const uint32_t s = (slot + wait) % m_numSlots;
         if (hop.send_port_or_node != kWildcard)
         {
-            auto it = directToNode.find(Key(hop.send_port_or_node, s));
-            if (it != directToNode.end())
+            auto it = m_directToNode.find(Key(hop.send_port_or_node, s));
+            if (it != m_directToNode.end())
             {
                 return ToUplink(it->second.port, it->second.slot);
             }
             continue;
         }
-        const std::vector<uint32_t> lit = LitUplinks(s);
+        const std::vector<uint32_t>& lit = LitUplinks(s);
         if (!lit.empty())
         {
             if (!m_rng)
@@ -238,21 +238,53 @@ Forwarder::ResolveHop(const Hop& hop, uint32_t slot)
     return Drop(DropReason::NO_ROUTE);
 }
 
-std::vector<uint32_t>
-Forwarder::LitUplinks(uint32_t slot) const
+const std::vector<uint32_t>&
+Forwarder::LitUplinks(uint32_t slot)
 {
-    std::vector<uint32_t> lit;
-    for (const auto& [key, r] : directToNode)
+    if (m_lit.size() != m_numSlots)
     {
-        if (static_cast<uint32_t>(key) == slot && r.slot == slot && r.port < m_numUplinks)
+        m_lit.clear();
+        std::vector<std::set<uint32_t>> lit(m_numSlots);
+        for (const auto& [key, r] : m_directToNode)
         {
-            lit.push_back(r.port);
+            const uint32_t s = static_cast<uint32_t>(key);
+            if (s < m_numSlots && r.slot == s && r.port < m_numUplinks)
+            {
+                lit[s].insert(r.port);
+            }
+        }
+        // Sorted, so a seed always gives the same run.
+        for (const auto& ports : lit)
+        {
+            m_lit.emplace_back(ports.begin(), ports.end());
         }
     }
-    // Map order is unspecified; sort so a seed always gives the same run.
-    std::sort(lit.begin(), lit.end());
-    lit.erase(std::unique(lit.begin(), lit.end()), lit.end());
-    return lit;
+    return m_lit[slot];
+}
+
+void
+Forwarder::AddDirectToNode(uint32_t dst, uint32_t arrival_slot, Route route)
+{
+    m_directToNode[Key(dst, arrival_slot)] = route;
+    m_lit.clear();
+}
+
+void
+Forwarder::ClearDirectToNode()
+{
+    m_directToNode.clear();
+    m_lit.clear();
+}
+
+uint32_t
+Forwarder::LongestSourceRoute() const
+{
+    std::size_t longest = 0;
+    for (const auto& [key, hops] : sourceRoutes)
+    {
+        longest = std::max(longest, hops.size());
+    }
+    return longest;
 }
 
 } // namespace openoptics

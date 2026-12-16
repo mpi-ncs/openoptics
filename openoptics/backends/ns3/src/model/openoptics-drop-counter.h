@@ -61,8 +61,7 @@ struct FlowDrop
     uint64_t count;
 };
 
-// Drop totals by reason and by flow. The total is always the sum of the
-// reasons, so the two cannot disagree.
+// Drop totals by reason and by flow.
 class DropCounter
 {
   public:

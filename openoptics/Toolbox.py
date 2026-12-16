@@ -229,7 +229,6 @@ class BaseNetwork:
                 nb_time_slices=self.nb_time_slices,
                 guardband_us=self.guardband_us,
                 slice_duration_us=self.time_slice_duration_us,
-                stacklevel=4,
             )
         self._backend.setup(
             nb_node=self.nb_node,
@@ -535,15 +534,20 @@ class BaseNetwork:
             bool: Whether the given circuits are successfully deployed.
         """
 
-        old_topo = {ts: graph.copy() for ts, graph in self.slice_to_topo.items()}
-        old_nb_time_slices = self.nb_time_slices
+        nb_time_slices_hint = max((c[0] + 1 for c in circuits), default=0)
+        kept = set() if start_fresh else set(self.slice_to_topo)
+        nb_time_slices = len(kept.union(range(nb_time_slices_hint)))
+        if nb_time_slices == 0:
+            raise Exception("No time slices deployed.")
+        if self.nodes_created and nb_time_slices != self.nb_time_slices:
+            # The backend may refuse, so ask before changing anything.
+            self._backend.set_nb_time_slices(nb_time_slices)
+        self.nb_time_slices = nb_time_slices
 
         if start_fresh:
             self.slice_to_topo = {}
 
-        nb_time_slices_hint = 0
         for time_slice, node1, node2, port1, port2 in circuits:
-            nb_time_slices_hint = max(nb_time_slices_hint, time_slice + 1)
             if node1 == -1 or node2 == -1:
                 # Placeholder for an empty time slice (e.g. guardband with no circuits)
                 continue
@@ -557,20 +561,7 @@ class BaseNetwork:
                 self.slice_to_topo[ts] = nx.DiGraph()
                 self.slice_to_topo[ts].add_nodes_from(range(self.nb_node))
 
-        if not self.slice_to_topo:
-            self.slice_to_topo = old_topo
-            raise Exception("No time slices deployed.")
-        self.nb_time_slices = len(self.slice_to_topo)
-
         if self.nodes_created:
-            if self.nb_time_slices != old_nb_time_slices:
-                try:
-                    self._backend.set_nb_time_slices(self.nb_time_slices)
-                except BaseException:
-                    # Refused: keep describing what the switches still run.
-                    self.slice_to_topo = old_topo
-                    self.nb_time_slices = old_nb_time_slices
-                    raise
             self.dashboard.update_topology(self.slice_to_topo)
 
         if not self.nodes_created:

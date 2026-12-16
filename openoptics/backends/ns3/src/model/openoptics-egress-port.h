@@ -31,9 +31,7 @@ namespace ns3
 namespace openoptics
 {
 
-// Wire time of a ``bytes``-long packet, including the PPP header that
-// PointToPointNetDevice adds. The ToR and the optical switch both use this, so
-// they compute identical values.
+// Transmission time, including the PPP header PointToPointNetDevice adds.
 Time WireTime(const DataRate& rate, uint32_t bytes);
 DataRate GetDeviceRate(Ptr<NetDevice> device);
 
@@ -44,11 +42,8 @@ DataRate GetDeviceRate(Ptr<NetDevice> device);
 //     switch before the slice goes dark.
 //   * The host port has one FIFO and no clock: it is always open.
 //
-// Packets are handed to the device one at a time, so they wait here, where they
-// are counted, and never in the device's own queue. What does not fit in a
-// slice stays at the head of its queue for the next cycle.
-//
-// The port must be the only sender on its device.
+// Packets are handed to the device one at a time, so none wait in the device's
+// own queue. The port must be the only sender on its device.
 class EgressPort
 {
   public:
@@ -68,14 +63,12 @@ class EgressPort
     // Delay from this port to the optical switch.
     void SetPropagationDelay(Time prop) { m_prop = prop; }
 
-    // Queue a packet, or report a drop.
     void Enqueue(Ptr<Packet> packet, uint32_t queue);
 
     // Start sending if the link is idle and the open queue's head fits now.
     // Safe to call at any time.
     void TrySend();
 
-    // Called when slice ``k`` starts.
     void OnSliceStart(int64_t k);
 
     // Admission control: could ``queue`` send everything it holds plus this

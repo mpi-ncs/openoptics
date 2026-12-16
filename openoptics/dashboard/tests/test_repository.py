@@ -42,17 +42,9 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(ordered[0], "top_priority")
 
     def test_epoch_naming_appends_suffix_on_collision(self):
-        self.repo.create_epoch("21-04-2026")
-        self.assertEqual(
-            self.repo.next_epoch_display_name("21-04-2026"), "21-04-2026 (1)"
-        )
-        self.repo.create_epoch("21-04-2026 (1)")
-        self.assertEqual(
-            self.repo.next_epoch_display_name("21-04-2026"), "21-04-2026 (2)"
-        )
-
-    def test_epoch_naming_is_stable_across_unique_seeds(self):
-        self.assertEqual(self.repo.next_epoch_display_name("fresh"), "fresh")
+        names = [self.repo.create_unique_epoch("21-04-2026").display_name
+                 for _ in range(3)]
+        self.assertEqual(names, ["21-04-2026", "21-04-2026 (1)", "21-04-2026 (2)"])
 
     def test_insert_and_query_samples_round_trip(self):
         epoch = self.repo.create_epoch("ep1")

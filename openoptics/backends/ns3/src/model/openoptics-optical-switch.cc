@@ -40,7 +40,8 @@ OpticalSwitch::AddPort(Ptr<NetDevice> device)
                     "OpticalSwitch: connect both ends of the link before AddPort");
     Port port;
     port.device = device;
-    port.sender = link->GetDevice(0) == device ? link->GetDevice(1) : link->GetDevice(0);
+    port.inputRate =
+        GetDeviceRate(link->GetDevice(0) == device ? link->GetDevice(1) : link->GetDevice(0));
     device->SetAttribute("DataRate", DataRateValue(DataRate(1000000000000000ULL)));
 
     const uint32_t index = m_ports.size();
@@ -113,7 +114,7 @@ OpticalSwitch::Receive(Ptr<NetDevice> device,
 {
     const uint32_t in = m_portIndex.at(device);
     const Time last = Simulator::Now();
-    const Time first = last - WireTime(GetDeviceRate(m_ports[in].sender), packet->GetSize());
+    const Time first = last - WireTime(m_ports[in].inputRate, packet->GetSize());
     const int64_t k = m_clock.IndexAt(first);
 
     if (!m_clock.Fits(k, first, last))

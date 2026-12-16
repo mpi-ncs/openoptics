@@ -100,15 +100,8 @@ class Ns3MetricSink:
 
     def on_tor_snapshot(self, sim_time_us, tor_id, fwd, delivered, drops,
                         total_depth, peak_depth, total_bytes, peak_bytes,
-                        buffer_full_drops, ingress_from_host, ingress_from_uplink,
                         held) -> None:
-        """TorSwitch::SnapshotListener payload.
-
-        ``buffer_full_drops`` / ``ingress_from_host`` / ``ingress_from_uplink`` are
-        received but not yet persisted — reserved for follow-up metric
-        types. (Emitting them now would force the UI to handle unregistered
-        metric_types on the first load.)
-        """
+        """TorSwitch::SnapshotListener payload."""
         if self._repo is None:
             return
         dev = f"tor{tor_id}"

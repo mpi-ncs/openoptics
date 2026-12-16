@@ -87,8 +87,7 @@ OpenOpticsSourceRouteHeader::IncrementCurrentIdx()
 uint32_t
 OpenOpticsSourceRouteHeader::GetSerializedSize() const
 {
-    // [hop_count:1][current_idx:1] + hop_count * 12 (three u32 per hop).
-    return 2 + static_cast<uint32_t>(m_hops.size()) * 12;
+    return BytesFor(m_hops.size());
 }
 
 void

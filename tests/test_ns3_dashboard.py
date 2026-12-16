@@ -49,7 +49,7 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
         # Would AttributeError on the repo if not guarded.
         sink.on_ocs_snapshot(1_000_000, 10, 0)
         sink.on_tor_snapshot(
-            1_000_000, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0,
+            1_000_000, 0, 1, 1, 0, 0, 0, 0, 0, 0,
         )
 
     def test_sink_registers_custom_metric_types(self):
@@ -101,10 +101,9 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
             sink = Ns3MetricSink()
             sink.bind(repo, EventBroker(queue_size=4), epoch.id)
             # Snapshot for tor 2: fwd=10, delivered=7, drops=1, depth=5,
-            # peak=3, bytes=5000, peak_bytes=6000, buffer_full_drops=0,
-            # ingress_host=20, ingress_uplink=17, held=4.
+            # peak=3, bytes=5000, peak_bytes=6000, held=4.
             sink.on_tor_snapshot(
-                2_000_000, 2, 10, 7, 1, 5, 3, 5000, 6000, 0, 20, 17, 4,
+                2_000_000, 2, 10, 7, 1, 5, 3, 5000, 6000, 4,
             )
             rows = sqlite3.connect(self.db_path).execute(
                 "SELECT metric_type, device, value, timestep FROM metric_samples "

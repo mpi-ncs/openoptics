@@ -9,6 +9,7 @@
 #include "openoptics-tor-switch.h"
 
 #include "ns3/abort.h"
+#include "ns3/ipv4-address.h"
 #include "ns3/log.h"
 #include "ns3/node.h"
 #include "ns3/simulator.h"
@@ -148,7 +149,7 @@ TorSwitch::AddUplinkDevice(Ptr<NetDevice> device)
 void
 TorSwitch::AddIpToDst(const std::string& ip, uint32_t dst_node)
 {
-    m_forwarder.ipToDst[ip] = dst_node;
+    m_forwarder.ipToDst[Ipv4Address(ip.c_str()).Get()] = dst_node;
 }
 
 void
@@ -173,7 +174,7 @@ TorSwitch::AddCalPortSliceToNode(uint32_t dst_node,
                                  uint32_t send_port,
                                  uint32_t send_ts)
 {
-    m_forwarder.directToNode[Forwarder::Key(dst_node, arrival_ts)] = {send_port, send_ts};
+    m_forwarder.AddDirectToNode(dst_node, arrival_ts, {send_port, send_ts});
 }
 
 void
@@ -382,9 +383,6 @@ TorSwitch::EmitSnapshot()
                            GetPeakQueueDepth(),
                            GetTotalQueueBytes(),
                            GetPeakQueueBytes(),
-                           m_drops.Get(DropReason::BUFFER_FULL),
-                           m_fromHost,
-                           m_fromUplink,
                            GetHeldCount());
     }
     m_snapshotEvent = Simulator::Schedule(m_snapshotInterval, &TorSwitch::EmitSnapshot, this);

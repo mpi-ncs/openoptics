@@ -176,11 +176,6 @@ class Repository:
             ).fetchone()
         return Epoch(**dict(row)) if row else None
 
-    def next_epoch_display_name(self, seed: str) -> str:
-        """Return ``seed`` or ``seed (N)`` such that the result is unique."""
-        with self._lock:
-            return self._unique_name(seed)
-
     def _unique_name(self, seed: str) -> str:
         rows = self._conn.execute(
             "SELECT display_name FROM epochs WHERE display_name LIKE ?",

@@ -88,7 +88,7 @@ class OpticalSwitch : public Object
     struct Port
     {
         Ptr<NetDevice> device;
-        Ptr<NetDevice> sender; // far end of the fibre
+        DataRate inputRate; // of the sender at the far end of the fibre
     };
 
     std::vector<Port> m_ports;
