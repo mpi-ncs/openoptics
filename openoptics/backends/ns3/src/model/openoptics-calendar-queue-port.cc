@@ -6,7 +6,7 @@
 // License: Creative Commons NC BY SA 4.0
 // https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
-#include "openoptics-egress-port.h"
+#include "openoptics-calendar-queue-port.h"
 
 #include "ns3/abort.h"
 #include "ns3/assert.h"
@@ -38,10 +38,10 @@ GetDeviceRate(Ptr<NetDevice> device)
     return v.Get();
 }
 
-EgressPort::EgressPort(Ptr<NetDevice> device,
-                       const SliceClock* clock,
-                       SharedBuffer* buffer,
-                       DropFn on_drop)
+CalendarQueuePort::CalendarQueuePort(Ptr<NetDevice> device,
+                                     const SliceClock* clock,
+                                     SharedBuffer* buffer,
+                                     DropFn on_drop)
     : m_device(DynamicCast<PointToPointNetDevice>(device)),
       m_clock(clock),
       m_buffer(buffer),
@@ -49,28 +49,28 @@ EgressPort::EgressPort(Ptr<NetDevice> device,
       m_onDrop(std::move(on_drop)),
       m_queues(1)
 {
-    NS_ABORT_MSG_IF(!m_device, "EgressPort needs a PointToPointNetDevice");
+    NS_ABORT_MSG_IF(!m_device, "CalendarQueuePort needs a PointToPointNetDevice");
     m_rate = GetDeviceRate(m_device);
     m_device->TraceConnectWithoutContext("PhyTxEnd",
-                                         MakeCallback(&EgressPort::OnPhyTxEnd, this));
+                                         MakeCallback(&CalendarQueuePort::OnPhyTxEnd, this));
 }
 
-EgressPort::~EgressPort()
+CalendarQueuePort::~CalendarQueuePort()
 {
     m_finishEvent.Cancel();
     m_device->TraceDisconnectWithoutContext("PhyTxEnd",
-                                            MakeCallback(&EgressPort::OnPhyTxEnd, this));
+                                            MakeCallback(&CalendarQueuePort::OnPhyTxEnd, this));
 }
 
 void
-EgressPort::SetNumQueues(uint32_t n)
+CalendarQueuePort::SetNumQueues(uint32_t n)
 {
-    NS_ABORT_MSG_IF(TotalDepth() > 0, "EgressPort queues cannot be resized while in use");
+    NS_ABORT_MSG_IF(TotalDepth() > 0, "CalendarQueuePort queues cannot be resized while in use");
     m_queues.assign(std::max(1u, n), Queue{});
 }
 
 void
-EgressPort::Enqueue(Ptr<Packet> packet, uint32_t queue)
+CalendarQueuePort::Enqueue(Ptr<Packet> packet, uint32_t queue)
 {
     if (queue >= m_queues.size())
     {
@@ -96,7 +96,7 @@ EgressPort::Enqueue(Ptr<Packet> packet, uint32_t queue)
 }
 
 void
-EgressPort::TrySend()
+CalendarQueuePort::TrySend()
 {
     while (!m_busy)
     {
@@ -136,21 +136,21 @@ EgressPort::TrySend()
 }
 
 void
-EgressPort::OnPhyTxEnd(Ptr<const Packet> packet)
+CalendarQueuePort::OnPhyTxEnd(Ptr<const Packet> packet)
 {
     NS_ASSERT_MSG(m_busy && packet == m_sending,
-                  "EgressPort: something else is sending on this device");
+                  "CalendarQueuePort: something else is sending on this device");
     NS_ASSERT_MSG(Simulator::Now() >= m_busyUntil,
-                  "EgressPort: the device finished earlier than WireTime() says");
+                  "CalendarQueuePort: the device finished earlier than WireTime() says");
     // The last bit is out, so the space is free for a packet arriving now.
     m_buffer->Release(m_bufferPort, m_sendingBytes);
     // The device is still inside TransmitComplete() here and would lose a
     // packet sent from this call, so finish in a fresh event.
-    m_finishEvent = Simulator::ScheduleNow(&EgressPort::FinishSend, this);
+    m_finishEvent = Simulator::ScheduleNow(&CalendarQueuePort::FinishSend, this);
 }
 
 void
-EgressPort::FinishSend()
+CalendarQueuePort::FinishSend()
 {
     m_busy = false;
     m_sending = nullptr;
@@ -158,7 +158,7 @@ EgressPort::FinishSend()
 }
 
 void
-EgressPort::OnSliceStart(int64_t k)
+CalendarQueuePort::OnSliceStart(int64_t k)
 {
     if (k > 0)
     {
@@ -168,7 +168,7 @@ EgressPort::OnSliceStart(int64_t k)
 }
 
 bool
-EgressPort::CanDrainInOneOpening(uint32_t queue, uint32_t bytes) const
+CalendarQueuePort::CanDrainInOneOpening(uint32_t queue, uint32_t bytes) const
 {
     if (queue >= m_queues.size())
     {
@@ -190,13 +190,13 @@ EgressPort::CanDrainInOneOpening(uint32_t queue, uint32_t bytes) const
 }
 
 std::size_t
-EgressPort::Depth(uint32_t queue) const
+CalendarQueuePort::Depth(uint32_t queue) const
 {
     return queue < m_queues.size() ? m_queues[queue].packets.size() : 0;
 }
 
 std::size_t
-EgressPort::TotalDepth() const
+CalendarQueuePort::TotalDepth() const
 {
     std::size_t n = 0;
     for (const auto& q : m_queues)

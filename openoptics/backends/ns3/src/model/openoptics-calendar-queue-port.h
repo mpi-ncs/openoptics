@@ -6,8 +6,8 @@
 // License: Creative Commons NC BY SA 4.0
 // https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
-#ifndef OPENOPTICS_EGRESS_PORT_H
-#define OPENOPTICS_EGRESS_PORT_H
+#ifndef OPENOPTICS_CALENDAR_QUEUE_PORT_H
+#define OPENOPTICS_CALENDAR_QUEUE_PORT_H
 
 #include "openoptics-drop-counter.h"
 #include "openoptics-shared-buffer.h"
@@ -35,7 +35,7 @@ namespace openoptics
 Time WireTime(const DataRate& rate, uint32_t bytes);
 DataRate GetDeviceRate(Ptr<NetDevice> device);
 
-// One output port of a ToR: its queues and the loop that empties them.
+// One output port of a ToR: its calendar queue and the loop that empties it.
 //
 //   * Uplinks have one FIFO per schedule slot and a clock. Only the current
 //     slot's queue is served, and only while a packet can cross the optical
@@ -44,20 +44,20 @@ DataRate GetDeviceRate(Ptr<NetDevice> device);
 //
 // Packets are handed to the device one at a time, so none wait in the device's
 // own queue. The port must be the only sender on its device.
-class EgressPort
+class CalendarQueuePort
 {
   public:
     using DropFn = std::function<void(DropReason, Ptr<const Packet>)>;
 
     // ``clock`` may be null for an always-open port. ``clock`` and ``buffer``
     // must outlive the port.
-    EgressPort(Ptr<NetDevice> device,
-               const SliceClock* clock,
-               SharedBuffer* buffer,
-               DropFn on_drop);
-    ~EgressPort();
-    EgressPort(const EgressPort&) = delete;
-    EgressPort& operator=(const EgressPort&) = delete;
+    CalendarQueuePort(Ptr<NetDevice> device,
+                      const SliceClock* clock,
+                      SharedBuffer* buffer,
+                      DropFn on_drop);
+    ~CalendarQueuePort();
+    CalendarQueuePort(const CalendarQueuePort&) = delete;
+    CalendarQueuePort& operator=(const CalendarQueuePort&) = delete;
 
     void SetNumQueues(uint32_t n);
     // Delay from this port to the optical switch.
@@ -117,4 +117,4 @@ class EgressPort
 } // namespace openoptics
 } // namespace ns3
 
-#endif // OPENOPTICS_EGRESS_PORT_H
+#endif // OPENOPTICS_CALENDAR_QUEUE_PORT_H

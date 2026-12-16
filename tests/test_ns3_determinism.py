@@ -178,8 +178,8 @@ class DeterministicPathTests(unittest.TestCase):
     def test_direct_one_slice_early_waits_exactly_one_slice(self):
         """Inject during slice 1. routing_direct's per-hop entry at tor0
         still says send_ts=2 (the only slice where the (0,1) circuit is
-        active), so the packet parks in CalendarQueue[2] and waits one
-        full slice_duration before OnSliceBoundary drains it."""
+        active), so the packet parks in the slice-2 queue and waits one
+        full slice_duration before that slice starts."""
         inject_at_s = 1 * self.SLICE_US * 1e-6 + 1e-6   # 1 μs into slice 1
         backend, _ = self._run(
             nb_node=4, topo="round_robin", routing="direct",

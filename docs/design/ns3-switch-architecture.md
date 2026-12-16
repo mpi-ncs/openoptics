@@ -18,20 +18,20 @@ see [the backend guide](../ns3-backend.md).
 
 ```
  host ──P2P──▶ TorSwitch                                        OpticalSwitch
-              ├─ Forwarder      tables; packet → (port, slice) or drop reason
+              ├─ TimeFlowTable  tables; packet → (port, slice) or drop reason
               ├─ SharedBuffer   bytes held by this ToR, one limit
-              ├─ EgressPort[host]     1 queue, always open ──P2P──▶ host
-              └─ EgressPort[uplink i] 1 queue per slice ───P2P──▶ port → circuit → port ──▶ ToR
-                      │                                              │
-                      └────────────── SliceClock ────────────────────┘
+              ├─ CalendarQueuePort[host]     1 queue, always open ──P2P──▶ host
+              └─ CalendarQueuePort[uplink i] 1 queue per slice ───P2P──▶ port → circuit → port ──▶ ToR
+                      │                                                     │
+                      └───────────────── SliceClock ────────────────────────┘
 ```
 
 | Part | Owns | Does not know about |
 |---|---|---|
 | `SliceClock` | slice length, count, guardband | packets, ports |
 | `SharedBuffer` | bytes used, limit, peak | slices, queues |
-| `EgressPort` | its queues, the sending loop, one device | routing, headers |
-| `Forwarder` | tables, header parsing and rewriting | queues, time (the slice is passed in) |
+| `CalendarQueuePort` | its queues, the sending loop, one device | routing, headers |
+| `TimeFlowTable` | tables, header parsing and rewriting | queues, time (the slice is passed in) |
 | `DropCounter` | drops by reason and by flow | why a packet was dropped |
 | `TorSwitch` | the parts above, counters | how they work inside |
 | `OpticalSwitch` | circuit schedule, counters | queues: it has none |
@@ -60,7 +60,7 @@ next slice and still be on the wrong circuit.
 - **One slice and no guardband:** the circuits never change, so slices do not
   limit sending. With a guardband they do, and the user is warned.
 
-## EgressPort
+## CalendarQueuePort
 
 Uplinks have one FIFO per slice and a clock. The host port has one FIFO and is
 always open. `TrySend()` runs at slice start, on enqueue, and when a transmission
@@ -84,7 +84,7 @@ default as on a Tofino 2. Each output port is guaranteed 4 KB of it, so a blocke
 uplink cannot stop packets to the ToR's own host. If the buffer is smaller than
 8 KB per port, half of it is split evenly as the guarantee.
 
-## Forwarder
+## TimeFlowTable
 
 - **No entry for the arrival slice:** try the following slices in order.
 - **Late packets.** A packet can arrive while its slice is open but too late for
@@ -121,7 +121,7 @@ transmission time shorter.
 ## Where later features go
 
 - **Traffic-aware mode:** a controller-driven gate in place of `SliceClock` in
-  `EgressPort`.
+  `CalendarQueuePort`.
 - **Clock skew:** an offset in each ToR's `SliceClock`.
-- **Several hosts per ToR:** more host `EgressPort`s.
+- **Several hosts per ToR:** more host `CalendarQueuePort`s.
 - **Per-queue thresholds:** inside `SharedBuffer::Reserve`.

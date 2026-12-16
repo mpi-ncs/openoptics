@@ -8,7 +8,7 @@
 
 #include "openoptics-optical-switch.h"
 
-#include "openoptics-egress-port.h"
+#include "openoptics-calendar-queue-port.h"
 
 #include "ns3/abort.h"
 #include "ns3/channel.h"

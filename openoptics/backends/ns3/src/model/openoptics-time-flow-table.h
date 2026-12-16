@@ -6,8 +6,8 @@
 // License: Creative Commons NC BY SA 4.0
 // https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
-#ifndef OPENOPTICS_FORWARDER_H
-#define OPENOPTICS_FORWARDER_H
+#ifndef OPENOPTICS_TIME_FLOW_TABLE_H
+#define OPENOPTICS_TIME_FLOW_TABLE_H
 
 #include "openoptics-drop-counter.h"
 #include "openoptics-header.h"
@@ -27,32 +27,32 @@ namespace ns3
 namespace openoptics
 {
 
-// What to do with one packet.
-struct Decision
-{
-    enum Action
-    {
-        DROP,
-        TO_HOST, // ``packet`` is the plain IP packet
-        TO_UPLINK
-    };
-
-    Action action = DROP;
-    DropReason reason = DropReason::NO_ROUTE;
-    uint32_t port = 0; // TO_UPLINK only
-    uint32_t slot = 0; // TO_UPLINK only
-    Ptr<Packet> packet;
-};
-
 // The ToR's tables, header parsing and header rewriting. It knows nothing of
 // queues or time: the caller passes the arrival slot in and acts on the
 // Decision. Tables mirror openoptics/utils.py and the Mininet P4 program.
 //
 // When the arrival slot has no entry, the following slots are tried in order:
 // "wait that long, then route".
-class Forwarder
+class TimeFlowTable
 {
   public:
+    // What to do with one packet.
+    struct Decision
+    {
+        enum Action
+        {
+            DROP,
+            TO_HOST, // ``packet`` is the plain IP packet
+            TO_UPLINK
+        };
+
+        Action action = DROP;
+        DropReason reason = DropReason::NO_ROUTE;
+        uint32_t port = 0; // TO_UPLINK only
+        uint32_t slot = 0; // TO_UPLINK only
+        Ptr<Packet> packet;
+    };
+
     using Hop = OpenOpticsSourceRouteHeader::Hop;
     // Could this (port, slot) send a packet of this size in one opening?
     using RoomFn = std::function<bool(uint32_t port, uint32_t slot, uint32_t bytes)>;
@@ -109,4 +109,4 @@ class Forwarder
 } // namespace openoptics
 } // namespace ns3
 
-#endif // OPENOPTICS_FORWARDER_H
+#endif // OPENOPTICS_TIME_FLOW_TABLE_H

@@ -355,7 +355,7 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
         pkt = ns.Create["ns3::Packet"](32)
         pkt.AddHeader(sr)
         oo = ns.openoptics.OpenOpticsHeader(dst_node, arrival_ts)
-        oo.SetMode(ns.openoptics.OpenOpticsHeader.kSourceRouted)
+        oo.SetForwardType(ns.openoptics.OpenOpticsHeader.kSourceRouted)
         pkt.AddHeader(oo)
         return pkt
 

@@ -44,7 +44,7 @@ void
 TorSwitch::SetTorId(uint32_t tor_id)
 {
     m_torId = tor_id;
-    m_forwarder.SetTorId(tor_id);
+    m_table.SetTorId(tor_id);
 }
 
 void
@@ -57,7 +57,7 @@ void
 TorSwitch::SetNumSlices(uint32_t n)
 {
     m_clock.SetNumSlices(n);
-    m_forwarder.SetNumSlots(n);
+    m_table.SetNumSlots(n);
     for (auto& port : m_uplinks)
     {
         port->SetNumQueues(n);
@@ -90,7 +90,7 @@ TorSwitch::SetBufferBytes(uint64_t bytes)
 void
 TorSwitch::SetVerifySrCurNode(bool on)
 {
-    m_forwarder.SetVerifyCurNode(on);
+    m_table.SetVerifyCurNode(on);
 }
 
 void
@@ -98,15 +98,15 @@ TorSwitch::SetAdmissionControl(bool on)
 {
     if (!on)
     {
-        m_forwarder.SetAdmission(nullptr);
+        m_table.SetAdmission(nullptr);
         return;
     }
-    m_forwarder.SetAdmission([this](uint32_t port, uint32_t slot, uint32_t bytes) {
+    m_table.SetAdmission([this](uint32_t port, uint32_t slot, uint32_t bytes) {
         return port < m_uplinks.size() && m_uplinks[port]->CanDrainInOneOpening(slot, bytes);
     });
 }
 
-EgressPort::DropFn
+CalendarQueuePort::DropFn
 TorSwitch::DropHandler(bool tunnelled)
 {
     return [this, tunnelled](DropReason reason, Ptr<const Packet> packet) {
@@ -124,7 +124,7 @@ TorSwitch::DropHandler(bool tunnelled)
 void
 TorSwitch::SetHostDevice(Ptr<NetDevice> device)
 {
-    m_host = std::make_unique<EgressPort>(device, nullptr, &m_buffer, DropHandler(false));
+    m_host = std::make_unique<CalendarQueuePort>(device, nullptr, &m_buffer, DropHandler(false));
     device->GetNode()->RegisterProtocolHandler(MakeCallback(&TorSwitch::ReceiveFromHost, this),
                                                /*protocol=*/0,
                                                device,
@@ -134,11 +134,11 @@ TorSwitch::SetHostDevice(Ptr<NetDevice> device)
 uint32_t
 TorSwitch::AddUplinkDevice(Ptr<NetDevice> device)
 {
-    auto port = std::make_unique<EgressPort>(device, &m_clock, &m_buffer, DropHandler(true));
+    auto port = std::make_unique<CalendarQueuePort>(device, &m_clock, &m_buffer, DropHandler(true));
     port->SetNumQueues(m_clock.NumSlices());
     port->SetPropagationDelay(m_prop);
     m_uplinks.push_back(std::move(port));
-    m_forwarder.SetNumUplinks(m_uplinks.size());
+    m_table.SetNumUplinks(m_uplinks.size());
     device->GetNode()->RegisterProtocolHandler(MakeCallback(&TorSwitch::ReceiveFromUplink, this),
                                                /*protocol=*/0,
                                                device,
@@ -149,13 +149,13 @@ TorSwitch::AddUplinkDevice(Ptr<NetDevice> device)
 void
 TorSwitch::AddIpToDst(const std::string& ip, uint32_t dst_node)
 {
-    m_forwarder.ipToDst[Ipv4Address(ip.c_str()).Get()] = dst_node;
+    m_table.ipToDst[Ipv4Address(ip.c_str()).Get()] = dst_node;
 }
 
 void
 TorSwitch::AddArriveAtDst(uint32_t dst_node, uint32_t host_port)
 {
-    m_forwarder.arriveAtDst[dst_node] = host_port;
+    m_table.arriveAtDst[dst_node] = host_port;
 }
 
 void
@@ -165,7 +165,7 @@ TorSwitch::AddPerHopEntry(uint32_t dst_node,
                           uint32_t send_ts,
                           uint32_t send_port)
 {
-    m_forwarder.perHop[Forwarder::Key(dst_node, arrival_ts)] = {send_port, send_ts};
+    m_table.perHop[TimeFlowTable::Key(dst_node, arrival_ts)] = {send_port, send_ts};
 }
 
 void
@@ -174,7 +174,7 @@ TorSwitch::AddCalPortSliceToNode(uint32_t dst_node,
                                  uint32_t send_port,
                                  uint32_t send_ts)
 {
-    m_forwarder.AddDirectToNode(dst_node, arrival_ts, {send_port, send_ts});
+    m_table.AddDirectToNode(dst_node, arrival_ts, {send_port, send_ts});
 }
 
 void
@@ -182,7 +182,7 @@ TorSwitch::AddSourceRoutingEntry(uint32_t dst_node,
                                  uint32_t arrival_ts,
                                  const std::vector<OpenOpticsSourceRouteHeader::Hop>& hops)
 {
-    m_forwarder.sourceRoutes[Forwarder::Key(dst_node, arrival_ts)] = hops;
+    m_table.sourceRoutes[TimeFlowTable::Key(dst_node, arrival_ts)] = hops;
 }
 
 // --- Packets ----------------------------------------------------------------
@@ -207,7 +207,7 @@ TorSwitch::ReceiveFromHost(Ptr<NetDevice>,
         m_drops.Record(DropReason::NOT_IPV4, packet, false);
         return;
     }
-    Apply(m_forwarder.FromHost(packet, ArrivalSlot()), packet, false);
+    Apply(m_table.FromHost(packet, ArrivalSlot()), packet, false);
 }
 
 void
@@ -225,18 +225,18 @@ TorSwitch::ReceiveFromUplink(Ptr<NetDevice>,
         m_drops.Record(DropReason::NOT_IPV4, packet, false);
         return;
     }
-    Apply(m_forwarder.FromUplink(packet, ArrivalSlot()), packet, true);
+    Apply(m_table.FromUplink(packet, ArrivalSlot()), packet, true);
 }
 
 void
-TorSwitch::Apply(const Decision& d, Ptr<const Packet> original, bool tunnelled)
+TorSwitch::Apply(const TimeFlowTable::Decision& d, Ptr<const Packet> original, bool tunnelled)
 {
     switch (d.action)
     {
-    case Decision::DROP:
+    case TimeFlowTable::Decision::DROP:
         m_drops.Record(d.reason, original, tunnelled);
         break;
-    case Decision::TO_HOST:
+    case TimeFlowTable::Decision::TO_HOST:
         if (m_host)
         {
             m_host->Enqueue(d.packet, 0);
@@ -246,7 +246,7 @@ TorSwitch::Apply(const Decision& d, Ptr<const Packet> original, bool tunnelled)
             m_drops.Record(DropReason::BAD_ROUTE, original, tunnelled);
         }
         break;
-    case Decision::TO_UPLINK:
+    case TimeFlowTable::Decision::TO_UPLINK:
         if (d.port < m_uplinks.size())
         {
             m_uplinks[d.port]->Enqueue(d.packet, d.slot);

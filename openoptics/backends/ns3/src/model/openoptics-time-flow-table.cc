@@ -6,7 +6,7 @@
 // License: Creative Commons NC BY SA 4.0
 // https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
-#include "openoptics-forwarder.h"
+#include "openoptics-time-flow-table.h"
 
 #include "ns3/ipv4-address.h"
 
@@ -22,36 +22,36 @@ namespace
 {
 constexpr uint32_t kWildcard = 255;
 
-Decision
+TimeFlowTable::Decision
 Drop(DropReason reason)
 {
-    Decision d;
+    TimeFlowTable::Decision d;
     d.reason = reason;
     return d;
 }
 
-Decision
+TimeFlowTable::Decision
 ToHost(Ptr<Packet> packet)
 {
-    Decision d;
-    d.action = Decision::TO_HOST;
+    TimeFlowTable::Decision d;
+    d.action = TimeFlowTable::Decision::TO_HOST;
     d.packet = packet;
     return d;
 }
 
-Decision
+TimeFlowTable::Decision
 ToUplink(uint32_t port, uint32_t slot)
 {
-    Decision d;
-    d.action = Decision::TO_UPLINK;
+    TimeFlowTable::Decision d;
+    d.action = TimeFlowTable::Decision::TO_UPLINK;
     d.port = port;
     d.slot = slot;
     return d;
 }
 } // namespace
 
-Decision
-Forwarder::FromHost(Ptr<const Packet> ip_packet, uint32_t slot)
+TimeFlowTable::Decision
+TimeFlowTable::FromHost(Ptr<const Packet> ip_packet, uint32_t slot)
 {
     uint8_t ip[20];
     if (ip_packet->CopyData(ip, sizeof(ip)) < sizeof(ip))
@@ -97,7 +97,7 @@ Forwarder::FromHost(Ptr<const Packet> ip_packet, uint32_t slot)
         sr.SetCurrentIdx(1); // the next ToR starts at hops[1]
         packet->AddHeader(sr);
         OpenOpticsHeader oo(dst, s);
-        oo.SetMode(OpenOpticsHeader::kSourceRouted);
+        oo.SetForwardType(OpenOpticsHeader::kSourceRouted);
         packet->AddHeader(oo);
         d.packet = packet;
         return d;
@@ -105,8 +105,8 @@ Forwarder::FromHost(Ptr<const Packet> ip_packet, uint32_t slot)
     return PerHop(packet, dst, slot);
 }
 
-Decision
-Forwarder::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
+TimeFlowTable::Decision
+TimeFlowTable::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
 {
     // Check sizes against the bytes present before removing any header.
     constexpr uint32_t oo_size = OpenOpticsHeader::kBytes;
@@ -131,7 +131,7 @@ Forwarder::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
     packet->RemoveHeader(oo);
     const uint32_t dst = oo.GetDstNode();
 
-    if (oo.GetMode() != OpenOpticsHeader::kSourceRouted)
+    if (oo.GetForwardType() != OpenOpticsHeader::kSourceRouted)
     {
         return arriveAtDst.count(dst) ? ToHost(packet) : PerHop(packet, dst, slot);
     }
@@ -150,14 +150,14 @@ Forwarder::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
     sr.IncrementCurrentIdx();
     packet->AddHeader(sr);
     OpenOpticsHeader fresh(dst, slot);
-    fresh.SetMode(OpenOpticsHeader::kSourceRouted);
+    fresh.SetForwardType(OpenOpticsHeader::kSourceRouted);
     packet->AddHeader(fresh);
     d.packet = packet;
     return d;
 }
 
-Decision
-Forwarder::PerHop(Ptr<Packet> ip_packet, uint32_t dst, uint32_t slot)
+TimeFlowTable::Decision
+TimeFlowTable::PerHop(Ptr<Packet> ip_packet, uint32_t dst, uint32_t slot)
 {
     const Route* chosen = nullptr;
     uint32_t chosen_slot = slot;
@@ -201,8 +201,8 @@ Forwarder::PerHop(Ptr<Packet> ip_packet, uint32_t dst, uint32_t slot)
 //   (slot, port)         send there
 //   (wildcard, node)     next direct circuit to that node
 //   (wildcard, wildcard) a random uplink (VLB)
-Decision
-Forwarder::ResolveHop(const Hop& hop, uint32_t slot)
+TimeFlowTable::Decision
+TimeFlowTable::ResolveHop(const Hop& hop, uint32_t slot)
 {
     if (m_verifyCurNode && hop.cur_node != kWildcard && hop.cur_node != m_torId)
     {
@@ -239,7 +239,7 @@ Forwarder::ResolveHop(const Hop& hop, uint32_t slot)
 }
 
 const std::vector<uint32_t>&
-Forwarder::LitUplinks(uint32_t slot)
+TimeFlowTable::LitUplinks(uint32_t slot)
 {
     if (m_lit.size() != m_numSlots)
     {
@@ -263,21 +263,21 @@ Forwarder::LitUplinks(uint32_t slot)
 }
 
 void
-Forwarder::AddDirectToNode(uint32_t dst, uint32_t arrival_slot, Route route)
+TimeFlowTable::AddDirectToNode(uint32_t dst, uint32_t arrival_slot, Route route)
 {
     m_directToNode[Key(dst, arrival_slot)] = route;
     m_lit.clear();
 }
 
 void
-Forwarder::ClearDirectToNode()
+TimeFlowTable::ClearDirectToNode()
 {
     m_directToNode.clear();
     m_lit.clear();
 }
 
 uint32_t
-Forwarder::LongestSourceRoute() const
+TimeFlowTable::LongestSourceRoute() const
 {
     std::size_t longest = 0;
     for (const auto& [key, hops] : sourceRoutes)

@@ -10,8 +10,8 @@
 #define OPENOPTICS_TOR_SWITCH_H
 
 #include "openoptics-drop-counter.h"
-#include "openoptics-egress-port.h"
-#include "openoptics-forwarder.h"
+#include "openoptics-calendar-queue-port.h"
+#include "openoptics-time-flow-table.h"
 #include "openoptics-shared-buffer.h"
 #include "openoptics-slice-clock.h"
 
@@ -36,9 +36,9 @@ namespace openoptics
 
 // A top-of-rack switch. Aggregate it to a node, configure it, then run.
 //
-//   device -> Forwarder -> EgressPort -> device
-//                             |
-//              SharedBuffer --+-- SliceClock
+//   device -> TimeFlowTable -> CalendarQueuePort -> device
+//                                      |
+//                       SharedBuffer --+-- SliceClock
 //
 // The node must not have an IP stack: it would also send on these devices.
 // See docs/design/ns3-switch-architecture.md.
@@ -71,17 +71,17 @@ class TorSwitch : public Object
                                uint32_t send_ts);
     void AddSourceRoutingEntry(uint32_t dst_node, uint32_t arrival_ts,
                                const std::vector<OpenOpticsSourceRouteHeader::Hop>& hops);
-    void ClearIpToDst() { m_forwarder.ipToDst.clear(); }
-    void ClearArriveAtDst() { m_forwarder.arriveAtDst.clear(); }
-    void ClearPerHop() { m_forwarder.perHop.clear(); }
-    void ClearCalPortSliceToNode() { m_forwarder.ClearDirectToNode(); }
-    void ClearSourceRouting() { m_forwarder.sourceRoutes.clear(); }
-    std::size_t GetIpToDstEntryCount() const { return m_forwarder.ipToDst.size(); }
-    std::size_t GetArriveAtDstEntryCount() const { return m_forwarder.arriveAtDst.size(); }
-    std::size_t GetPerHopEntryCount() const { return m_forwarder.perHop.size(); }
-    std::size_t GetCalPortSliceToNodeEntryCount() const { return m_forwarder.DirectToNodeCount(); }
-    std::size_t GetSourceRoutingEntryCount() const { return m_forwarder.sourceRoutes.size(); }
-    uint32_t GetLongestSourceRoute() const { return m_forwarder.LongestSourceRoute(); }
+    void ClearIpToDst() { m_table.ipToDst.clear(); }
+    void ClearArriveAtDst() { m_table.arriveAtDst.clear(); }
+    void ClearPerHop() { m_table.perHop.clear(); }
+    void ClearCalPortSliceToNode() { m_table.ClearDirectToNode(); }
+    void ClearSourceRouting() { m_table.sourceRoutes.clear(); }
+    std::size_t GetIpToDstEntryCount() const { return m_table.ipToDst.size(); }
+    std::size_t GetArriveAtDstEntryCount() const { return m_table.arriveAtDst.size(); }
+    std::size_t GetPerHopEntryCount() const { return m_table.perHop.size(); }
+    std::size_t GetCalPortSliceToNodeEntryCount() const { return m_table.DirectToNodeCount(); }
+    std::size_t GetSourceRoutingEntryCount() const { return m_table.sourceRoutes.size(); }
+    uint32_t GetLongestSourceRoute() const { return m_table.LongestSourceRoute(); }
 
     // --- Counters ---
     // At any time:
@@ -94,7 +94,7 @@ class TorSwitch : public Object
     uint64_t GetDrops(const std::string& reason) const { return m_drops.Get(reason); }
     std::vector<FlowDrop> GetFlowDrops() const { return m_drops.Flows(); }
     static std::vector<std::string> GetDropReasons() { return DropCounter::Names(); }
-    uint64_t GetHeldCount() const; // see EgressPort::HeldCount
+    uint64_t GetHeldCount() const; // see CalendarQueuePort::HeldCount
 
     std::size_t GetQueueDepth(uint32_t slot) const; // waiting for one slot, all uplinks
     uint64_t GetTotalQueueDepth() const;            // waiting on any port
@@ -127,21 +127,21 @@ class TorSwitch : public Object
                          const Address&, NetDevice::PacketType);
     void ReceiveFromUplink(Ptr<NetDevice>, Ptr<const Packet>, uint16_t protocol, const Address&,
                            const Address&, NetDevice::PacketType);
-    void Apply(const Decision& decision, Ptr<const Packet> original, bool tunnelled);
+    void Apply(const TimeFlowTable::Decision& decision, Ptr<const Packet> original, bool tunnelled);
     uint32_t ArrivalSlot() const;
     void OnSliceStart();
     void ScheduleNextSlice();
     void EmitSnapshot();
-    EgressPort::DropFn DropHandler(bool tunnelled);
+    CalendarQueuePort::DropFn DropHandler(bool tunnelled);
 
     uint32_t m_torId = 0;
     Time m_prop;
     SliceClock m_clock;
     SharedBuffer m_buffer;
-    Forwarder m_forwarder;
+    TimeFlowTable m_table;
     DropCounter m_drops;
-    std::unique_ptr<EgressPort> m_host;
-    std::vector<std::unique_ptr<EgressPort>> m_uplinks;
+    std::unique_ptr<CalendarQueuePort> m_host;
+    std::vector<std::unique_ptr<CalendarQueuePort>> m_uplinks;
 
     uint64_t m_fromHost = 0;
     uint64_t m_fromUplink = 0;

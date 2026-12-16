@@ -264,12 +264,12 @@ openoptics/backends/ns3/
     └── model/
         ├── openoptics-optical-switch.{h,cc}        OCS: time-gated forwarding
         ├── openoptics-tor-switch.{h,cc}            ToR: connects the parts below
-        ├── openoptics-forwarder.{h,cc}             ToR tables, per-hop and source routing
-        ├── openoptics-egress-port.{h,cc}           output queues and the sending loop
+        ├── openoptics-time-flow-table.{h,cc}       ToR tables, per-hop and source routing
+        ├── openoptics-calendar-queue-port.{h,cc}   per-slice queues and the sending loop
         ├── openoptics-shared-buffer.h              packet memory shared by the ports
         ├── openoptics-slice-clock.h                slices, guardband and what fits
         ├── openoptics-drop-counter.{h,cc}          drops by reason and by flow
-        ├── openoptics-header.{h,cc}                per-packet mode + dst_node + arrival_ts
+        ├── openoptics-header.{h,cc}                per-packet forward_type + dst_node + arrival_ts
         └── openoptics-source-route-header.{h,cc}   variable-length SR hop list
 ```
 

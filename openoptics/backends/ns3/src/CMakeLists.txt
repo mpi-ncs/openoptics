@@ -10,8 +10,8 @@ build_lib(
         model/openoptics-header.cc
         model/openoptics-source-route-header.cc
         model/openoptics-drop-counter.cc
-        model/openoptics-egress-port.cc
-        model/openoptics-forwarder.cc
+        model/openoptics-calendar-queue-port.cc
+        model/openoptics-time-flow-table.cc
         model/openoptics-optical-switch.cc
         model/openoptics-tor-switch.cc
     HEADER_FILES
@@ -20,8 +20,8 @@ build_lib(
         model/openoptics-slice-clock.h
         model/openoptics-shared-buffer.h
         model/openoptics-drop-counter.h
-        model/openoptics-egress-port.h
-        model/openoptics-forwarder.h
+        model/openoptics-calendar-queue-port.h
+        model/openoptics-time-flow-table.h
         model/openoptics-optical-switch.h
         model/openoptics-tor-switch.h
     LIBRARIES_TO_LINK
