@@ -20,7 +20,7 @@ namespace openoptics
 
 namespace
 {
-constexpr uint32_t kWildcard = 255;
+constexpr uint32_t kWildcard = 0xFFFFFFFF;   // TimeFlowTable.ANY in Python
 
 TimeFlowTable::Decision
 Drop(DropReason reason)

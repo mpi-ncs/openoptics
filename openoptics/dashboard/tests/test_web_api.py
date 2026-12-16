@@ -159,7 +159,6 @@ class TestLiveEndpoint(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         from openoptics.dashboard.web.websocket import live_endpoint
-        from starlette.websockets import WebSocket
 
         self.broker = EventBroker()
         self.incoming, self.sent = asyncio.Queue(), []
@@ -170,14 +169,19 @@ class TestLiveEndpoint(unittest.IsolatedAsyncioTestCase):
                 self.subscribed_at_accept = len(self.broker._subscribers)
             self.sent.append(message)
 
+        self.send = send
+        self.incoming.put_nowait({"type": "websocket.connect"})
+        self.task = asyncio.ensure_future(
+            live_endpoint(self.make_websocket(self.incoming.get)))
+        while not self.sent:
+            await asyncio.sleep(0)
+
+    def make_websocket(self, receive):
+        from starlette.websockets import WebSocket
         scope = {"type": "websocket", "path": "/ws/live", "headers": [],
                  "query_string": b"",
                  "app": SimpleNamespace(state=SimpleNamespace(broker=self.broker))}
-        self.incoming.put_nowait({"type": "websocket.connect"})
-        self.task = asyncio.ensure_future(
-            live_endpoint(WebSocket(scope, self.incoming.get, send)))
-        while not self.sent:
-            await asyncio.sleep(0)
+        return WebSocket(scope, receive, self.send)
 
     async def asyncTearDown(self):
         self.task.cancel()
@@ -187,6 +191,37 @@ class TestLiveEndpoint(unittest.IsolatedAsyncioTestCase):
         self.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(asyncio.shield(self.task), timeout=2)
         self.assertEqual(len(self.broker._subscribers), 0)
+
+    async def test_cancelled_while_idle(self):
+        await asyncio.sleep(0.01)
+        self.task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.task
+        self.assertEqual(len(self.broker._subscribers), 0)
+
+    async def test_cancelled_while_the_client_leaves(self):
+        """The cancellation must end at the scope it came from, however far the
+        handler has got with cleaning up."""
+        import anyio
+        from openoptics.dashboard.web.websocket import live_endpoint
+        for ticks in range(12):
+            with self.subTest(ticks=ticks):
+                incoming = asyncio.Queue()
+                incoming.put_nowait({"type": "websocket.connect"})
+                websocket = self.make_websocket(incoming.get)
+                with anyio.CancelScope() as scope:
+                    async def leave():
+                        for _ in range(5):
+                            await asyncio.sleep(0)
+                        incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
+                        for _ in range(ticks):
+                            await asyncio.sleep(0)
+                        scope.cancel()
+                    leaving = asyncio.ensure_future(leave())
+                    await live_endpoint(websocket)
+                    await anyio.sleep_forever()
+                await leaving
+                self.assertEqual(len(self.broker._subscribers), 1)   # setUp's own
 
     async def test_client_is_subscribed_before_it_is_accepted(self):
         self.assertEqual(self.subscribed_at_accept, 1)

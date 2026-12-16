@@ -12,6 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from openoptics.TimeFlowTable import ANY
 from openoptics.backends.base import BackendBase, SwitchHandle
 
 try:
@@ -273,6 +274,84 @@ class TestWarnIfOverheadExhaustsSlice(unittest.TestCase):
                 backend_name="tofino",
             )
         self.assertEqual(len(caught), 1)
+
+
+
+class TestEncodeAny(unittest.TestCase):
+
+    def encode(self, max_slice=254, max_node=254, **kw):
+        from openoptics.backends.base import TableEntry, encode_any
+        entry = TableEntry(table="t", action="a", **kw)
+        before = repr(entry)
+        result = encode_any([entry], max_slice=max_slice, max_node=max_node)[0]
+        self.assertEqual(repr(entry), before)       # the input is left alone
+        return result
+
+    def test_any_becomes_255(self):
+        entry = self.encode(match_keys={"tor_id": ANY, "dst": 254},
+                            action_params={"hops": [(ANY, ANY, ANY), (3, 4, 1)]})
+        self.assertEqual(entry.match_keys, {"tor_id": 255, "dst": 254})
+        self.assertEqual(entry.action_params["hops"], [(255, 255, 255), (3, 4, 1)])
+
+    def test_numbers_over_the_limit_are_refused(self):
+        for kw in ({"match_keys": {"arrival_ts": 255}},
+                   {"action_params": {"send_ts": 256}},
+                   {"action_params": {"hops": [(1, 300, 0)]}},
+                   {"match_keys": {"dst": 239}, "max_slice": 65535, "max_node": 238},
+                   # Fits in 16 bits, but would be read as "any".
+                   {"action_params": {"send_ts": 255}, "max_slice": 65535}):
+            with self.subTest(**kw), self.assertRaisesRegex(ValueError, "not supported"):
+                self.encode(**kw)
+
+    def test_other_fields_are_left_alone(self):
+        entry = self.encode(match_keys={"ip": "10.0.0.1"}, action_params={"host_port": 511})
+        self.assertEqual(entry.match_keys, {"ip": "10.0.0.1"})
+        self.assertEqual(entry.action_params, {"host_port": 511})
+
+
+def _vlb_entry(slice_id=0):
+    from openoptics.backends.base import TableEntry
+    return TableEntry(table="add_source_routing_entries", action="write_ssrr_header_1",
+                      match_keys={"dst": 2, "arrival_ts": slice_id},
+                      action_params={"hops": [(ANY, ANY, ANY), (ANY, ANY, 2)]})
+
+
+@unittest.skipUnless(HAS_MININET, "Mininet not installed")
+class TestMininetLoadTable(unittest.TestCase):
+
+    def setUp(self):
+        from unittest.mock import MagicMock
+        from openoptics.backends.mininet.backend import MininetBackend
+        self.switch = MagicMock(thrift_port=9091)
+        self.switch.cmd.return_value = ""
+        self.backend = MininetBackend()
+        self.backend._net = MagicMock(nameToNode={"tor0": self.switch})
+
+    def test_any_is_written_as_255(self):
+        self.backend.load_table("tor0", [_vlb_entry()])
+        self.assertIn("2 0 => 255 255 255 255 255 2\"", self.switch.cmd.call_args[0][0])
+
+    def test_slice_255_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "arrival_ts=255"):
+            self.backend.load_table("tor0", [_vlb_entry(255)])
+        self.switch.cmd.assert_not_called()
+
+
+class TestTofinoLoadTable(unittest.TestCase):
+
+    def load(self, entry):
+        from openoptics.backends.tofino.backend import TofinoBackend
+        backend = TofinoBackend()
+        backend._nb_node = 4        # waits for the other ToRs, so nothing is deployed
+        backend.load_table("tor0", [entry])
+        return backend._pending_tor_entries[0]
+
+    def test_any_is_written_as_255(self):
+        hops = self.load(_vlb_entry())[0].action_params["hops"]
+        self.assertEqual(hops, [(255, 255, 255), (255, 255, 2)])
+
+    def test_slices_above_255_are_accepted(self):
+        self.assertEqual(self.load(_vlb_entry(256))[0].match_keys["arrival_ts"], 256)
 
 
 if __name__ == "__main__":

@@ -14,10 +14,11 @@ import networkx as nx
 from typing import List, Dict, Optional
 import queue
 import copy
+from random import Random
 import logging
 import warnings
 
-from openoptics.TimeFlowTable import Path, Step
+from openoptics.TimeFlowTable import ANY, Path, Step
 
 # Tool funcs
 
@@ -662,6 +663,126 @@ def routing_hoho(
                 )
     return paths
 
+
+def routing_fastest(
+    slice_to_topo: Dict[int, nx.Graph],
+    slice_duration_us: float,
+    guardband_us: float,
+    hop_latency_us: float,
+) -> List[Path]:
+    """
+    Earliest-arrival routing that counts both waiting slices and hop latency.
+
+    ``routing_hoho`` treats hops inside a slice as free. Here a slice only fits
+    ``(slice_duration_us - guardband_us) / hop_latency_us`` hops, and among
+    routes that arrive in the same slice the one with fewer hops in that last
+    slice wins, because it arrives earlier. Routes that arrive at the same time
+    are told apart by their total number of hops.
+
+    Routes are planned for a packet that is ready at the start of its arrival
+    slice, with empty queues and a fixed schedule. Source routing follows that
+    plan. With Per-hop routing, each ToR looks up its own route, as if the packet
+    still had the whole slice; when only a few hops fit in a slice, the packet can
+    then run out of time. By default, a packet that misses its slice waits a full
+    cycle. On ns-3, ``admission_control=True`` gives Per-hop packets the route of
+    a later slice instead.
+
+    Args:
+        slice_to_topo: Topology for each time slice, from ``net.get_topo()``
+        slice_duration_us: Length of a slice, including the guardband
+        guardband_us: Part of each slice in which nothing can be sent
+        hop_latency_us: Time from one ToR to the next: sending the packet,
+            propagation and processing
+
+    Returns:
+        A list of ``Path`` objects, one per (src, arrival slice, dst).
+    """
+    if hop_latency_us <= 0:
+        raise ValueError("hop_latency_us must be positive")
+    nb_ts = len(slice_to_topo)
+    nodes = sorted(set().union(*(topo.nodes() for topo in slice_to_topo.values())))
+    if nb_ts == 1 and guardband_us == 0:
+        max_hops = len(nodes)       # the circuits never change
+    else:
+        # The margin keeps a hop that fits exactly, despite float rounding.
+        max_hops = int((slice_duration_us - guardband_us) / hop_latency_us + 1e-9)
+        if max_hops < 1:
+            raise ValueError(
+                f"No hop fits in a slice: {slice_duration_us} us with a "
+                f"{guardband_us} us guardband, {hop_latency_us} us per hop"
+            )
+
+    # senders[ts][node]: the (neighbour, its port) pairs that can send to node.
+    senders = []
+    for ts in range(nb_ts):
+        topo = slice_to_topo[ts]
+        into = {node: [] for node in nodes}
+        for node in topo.nodes():
+            for peer in topo.neighbors(node):
+                if peer != node:
+                    into[peer].append((node, find_send_port(topo, node, peer)))
+        senders.append(into)
+
+    paths: List[Path] = []
+    for dst in nodes:
+        for (src, ts), route in _fastest_routes_to(dst, nodes, senders, max_hops).items():
+            steps = []
+            while route is not None:
+                step, route = route
+                steps.append(Step(cur_node=step[0], step_type="port", send_ts=step[1],
+                                  send_port=step[2], send_node=step[3]))
+            paths.append(Path(src=src, arrival_ts=ts, dst=dst, steps=steps))
+    return paths
+
+
+def _fastest_routes_to(dst, nodes, senders, max_hops):
+    """Best route to ``dst`` for every ``(node, slice)`` that can reach it.
+
+    Works backwards: first the routes that arrive in the slice they start in,
+    then those that wait for one more slice, and so on. A route is a linked list
+    ``((node, slice, port, next node), rest)``.
+    """
+    nb_ts = len(senders)
+    # Equally good routes: prefer different nodes for each destination, so that
+    # they do not all share the same links.
+    order = list(nodes)
+    Random(nodes.index(dst)).shuffle(order)
+    rank = {node: i for i, node in enumerate(order)}
+
+    done = {}           # (node, slice) -> (hops in the last slice, hops, route)
+    starts = [{dst: (0, 0, None)} for _ in range(nb_ts)]
+    while any(starts):
+        found = []
+        for ts in range(nb_ts):
+            # Where a packet can be at the end of this slice. Each round adds
+            # one hop before that, up to what fits in a slice.
+            best = dict(starts[ts])
+            changed = best
+            for _ in range(max_hops):
+                improved = {}
+                for node in sorted(changed, key=rank.get):
+                    last, hops, route = changed[node]
+                    # ``last`` only grows in the slice the packet arrives in.
+                    key = (last + 1 if not done else last, hops + 1)
+                    for sender, port in senders[ts][node]:
+                        known = improved.get(sender) or best.get(sender)
+                        if known is None or key < known[:2]:
+                            improved[sender] = (*key, ((sender, ts, port, node), route))
+                if not improved:
+                    break
+                best.update(improved)
+                changed = improved
+            found.append(best)
+        # A route found earlier waits less, so it stays.
+        new = [{node: label for node, label in best.items() if (node, ts) not in done}
+               for ts, best in enumerate(found)]
+        for ts, best in enumerate(new):
+            done.update({(node, ts): label for node, label in best.items()})
+        # Next, wait one more slice: start from the slice before.
+        starts = new[1:] + new[:1]
+    return {key: label[2] for key, label in done.items() if key[0] != dst}
+
+
 def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port: List[int],
                 random: bool = False) -> List[Path]:
     """
@@ -670,7 +791,7 @@ def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port: List[int],
     Args:
         slice_to_topo: Topology for each time slice
         tor_to_ocs_port: Port mapping from ToR to OCS
-        random: If True, emit all-255 sentinel for the first hop so that the
+        random: If True, emit ANY in every field for the first hop so that the
             data plane picks a random port at runtime (requires Tofino Random<>
             support).  If False (default), use a deterministic port selection
             from tor_to_ocs_port.
@@ -704,10 +825,10 @@ def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port: List[int],
                 else: #There is no direct connection at this time slice. Send to a random node.
                     if random:
                         first_step = Step(
-                            cur_node=255,
+                            cur_node=ANY,
                             step_type="port",
-                            send_port=255,
-                            send_ts=255,
+                            send_port=ANY,
+                            send_ts=ANY,
                         )
                     else:
                         first_step = Step(
@@ -722,7 +843,7 @@ def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port: List[int],
                         dst=node2,
                         steps=[
                             first_step,
-                            Step(cur_node=255, step_type="node", send_node=node2),
+                            Step(cur_node=ANY, step_type="node", send_node=node2),
                         ],
                     )
                 paths.append(path)
@@ -761,7 +882,7 @@ def routing_vlb_all_random(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port) 
                             send_port=tor_to_ocs_port[0],
                             send_ts=ts,
                         ),
-                        Step(cur_node=255, step_type="node", send_node=node2),
+                        Step(cur_node=ANY, step_type="node", send_node=node2),
                     ],
                 )
                 paths.append(path)

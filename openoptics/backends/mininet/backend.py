@@ -30,6 +30,7 @@ from openoptics.backends.base import (
     BackendBase,
     SwitchHandle,
     TableEntry,
+    encode_any,
     warn_if_overhead_exhausts_slice,
 )
 
@@ -533,6 +534,8 @@ class MininetBackend(BackendBase):
         save_name: str = "saved_commands",
     ) -> bool:
         switch = self._net.nameToNode[switch_name]
+        if switch_name != "ocs":
+            entries = encode_any(entries, max_slice=254, max_node=254)  # 8-bit fields
         table_commands = self._entries_to_cli_str(entries)
 
         if save_flag:

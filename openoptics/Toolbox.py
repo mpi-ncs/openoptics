@@ -10,7 +10,6 @@
 
 import os
 import time
-import warnings
 
 import networkx as nx
 import openoptics.utils as utils
@@ -693,9 +692,6 @@ class BaseNetwork:
             bool: True if routing deployment is successful
         """
 
-        # Load utility tables into ToR switches (ip_to_dst, arrive_at_dst, etc.)
-        self.setup_nodes()
-
         if routing_mode == "Source":
             cap = getattr(self._backend, "max_source_route_hops", None)
             if cap is not None:
@@ -703,18 +699,19 @@ class BaseNetwork:
                 if offending:
                     longest = max(len(p.steps) for p in offending)
                     sample = offending[0]
-                    warnings.warn(
-                        f"[deploy_routing] {len(offending)}/{len(paths)} "
+                    raise ValueError(
+                        f"{len(offending)}/{len(paths)} "
                         f"source-routed paths exceed the "
-                        f"{type(self._backend).__name__} SR cap of {cap} "
+                        f"{type(self._backend).__name__} limit of {cap} "
                         f"hops (longest={longest}, e.g. src={sample.src} "
                         f"dst={sample.dst} arrival_ts={sample.arrival_ts}). "
                         f"Bound the routing function "
                         f"(`routing_hoho(..., max_hop={cap})`) or switch to "
-                        f"`routing_mode=\"Per-hop\"`.",
-                        RuntimeWarning,
-                        stacklevel=2,
+                        f"`routing_mode=\"Per-hop\"`."
                     )
+
+        # Load utility tables into ToR switches (ip_to_dst, arrive_at_dst, etc.)
+        self.setup_nodes()
 
         if start_fresh:
             print("Loading routings...")

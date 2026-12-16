@@ -12,6 +12,8 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+import networkx as nx
+
 from openoptics import OpticalTopo
 
 
@@ -148,6 +150,40 @@ class TestOpera(unittest.TestCase):
         ts_full = {c[0] for c in circuits_full}
         ts_trimmed = {c[0] for c in circuits_trimmed}
         self.assertLessEqual(len(ts_trimmed), len(ts_full))
+
+
+    def test_shuffle_is_on_and_reproducible(self):
+        plain = OpticalTopo.opera(32, 4, shuffle=False)
+        self.assertNotEqual(OpticalTopo.opera(32, 4), plain)
+        self.assertEqual(OpticalTopo.opera(32, 4), OpticalTopo.opera(32, 4))
+        self.assertNotEqual(OpticalTopo.opera(32, 4, seed=2), OpticalTopo.opera(32, 4))
+
+    def test_shuffle_keeps_every_pair_connected(self):
+        def pairs(circuits):
+            return sorted(tuple(sorted(c[1:3])) for c in circuits if c[0] >= 0)
+        self.assertEqual(pairs(OpticalTopo.opera(32, 4)),
+                         pairs(OpticalTopo.opera(32, 4, shuffle=False)))
+
+    def test_shuffle_shortens_paths_within_a_slice(self):
+        def mean_hops(circuits):
+            graph = nx.Graph((c[1], c[2]) for c in circuits if c[0] == 0)
+            return nx.average_shortest_path_length(graph)
+        self.assertLess(mean_hops(OpticalTopo.opera(108, 6)),
+                        0.6 * mean_hops(OpticalTopo.opera(108, 6, shuffle=False)))
+
+
+class TestShaleSizes(unittest.TestCase):
+
+    def test_exact_powers(self):
+        for nodes, h in ((9, 2), (64, 3), (125, 3), (81, 4)):
+            with self.subTest(nodes=nodes, h=h):
+                seen = _all_nodes_in_circuits(OpticalTopo.shale(nodes, h), nodes)
+                self.assertTrue(set(range(nodes)) <= seen)
+
+    def test_other_sizes_are_rejected(self):
+        for nodes, h in ((10, 2), (63, 3), (65, 3)):
+            with self.subTest(nodes=nodes, h=h), self.assertRaises(AssertionError):
+                OpticalTopo.shale(nodes, h)
 
 
 # ---------------------------------------------------------------------------

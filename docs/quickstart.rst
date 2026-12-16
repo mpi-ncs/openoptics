@@ -136,6 +136,9 @@ Or use the high-level topology generators:
    circuits = OpticalTopo.opera(nb_node=8, nb_link=2)
    net.deploy_topo(circuits)
 
+Opera shuffles the order of its connections, the same way every time. Pass ``seed`` for
+another order, or ``shuffle=False`` for the plain round-robin order.
+
 Define routing with ``add_time_flow_entry(node_id, entries, routing_mode)``
 or use the high-level routing generators:
 

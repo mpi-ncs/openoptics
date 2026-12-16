@@ -431,7 +431,7 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
 
     def test_vlb_random_sentinel_dispatches(self):
         """routing_vlb(random=True) emits a random-port first hop:
-        (cur_node=255, send_ts=255, send_port_or_node=255). The ingress
+        (ANY, ANY, ANY). The ingress
         ToR picks an uplink via UniformRandomVariable and sends in the
         current slice."""
         from openoptics import OpticalRouting, OpticalTopo

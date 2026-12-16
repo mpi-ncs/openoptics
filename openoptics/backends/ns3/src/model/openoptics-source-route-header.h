@@ -23,21 +23,22 @@ namespace openoptics
 // downstream ToR consumes one entry. Hops mirror the 3-tuple from
 // ``utils.tor_table_routing_source`` — ``(cur_node, send_ts,
 // send_port_or_node)``:
-//   * ``cur_node``: expected current-node id; 255 = wildcard (VLB's
+//   * ``cur_node``: expected current-node id; ANY = wildcard (VLB's
 //     random intermediate hop).
-//   * ``send_ts``: send slice; 255 = "node-type" — resolve at runtime
+//   * ``send_ts``: send slice; ANY = "node-type" — resolve at runtime
 //     via cal_port_slice_to_node.
-//   * ``send_port_or_node``: uplink index when ``send_ts != 255``,
-//     destination node id when ``send_ts == 255``. The extra sentinel
-//     ``port_or_node == 255 && ts == 255`` means "random-port dispatch
+//   * ``send_port_or_node``: uplink index when ``send_ts != ANY``,
+//     destination node id when ``send_ts == ANY``. The extra sentinel
+//     ``port_or_node == ANY && ts == ANY`` means "random-port dispatch
 //     in the current slice" (routing_vlb(random=True)).
+// ANY is 0xFFFFFFFF.
 //
 // On-wire (big-endian):
 //   [hop_count : u8] [current_idx : u8] [hops : hop_count * 12 B]
 // Each hop is three u32s.
 //
-// Distinguished from per-hop traffic by the OpenOpticsHeader ``mode``
-// byte, not ethertype — PPP framing forces all uplink traffic to 0x0800.
+// Distinguished from per-hop traffic by the OpenOpticsHeader
+// ``forward_type`` byte, not ethertype — PPP framing forces all uplink traffic to 0x0800.
 class OpenOpticsSourceRouteHeader : public Header
 {
   public:

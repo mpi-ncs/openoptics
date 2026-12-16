@@ -191,7 +191,7 @@ class Ns3Backend(BackendBase):
         self._uplink_rate = None                      # ns3::DataRate
         # See _route_limit(); None after the source routes change.
         self._cached_route_limit: Optional[Tuple[int, int]] = None
-        self._host_iface_addrs: List[str] = []        # "10.0.{i}.1" per host
+        self._host_iface_addrs: List[str] = []        # one per host
         self._ip_to_tor: Dict[str, int] = {}
 
         # SwitchHandles — plain Python objects with the name + dummy thrift port.
@@ -495,7 +495,7 @@ class Ns3Backend(BackendBase):
 
         ``Ipv4AddressGenerator.Reset()`` is what makes this re-runnable:
         without it, a subsequent ``BaseNetwork`` in the same process
-        ``NS_FATAL``s on ``10.0.{tor_id}.0/24`` collisions. Application
+        ``NS_FATAL``s on host subnet collisions. Application
         ``Ptr<>``s held by Python (e.g. RTT probes) survive ``Destroy``
         and stay readable. Idempotent.
         """
@@ -1286,15 +1286,17 @@ class Ns3Backend(BackendBase):
             devs = p2p_host.Install(
                 self._host_nodes[tor_id], self._tor_nodes[tor_id]
             )
+            # 10.0.<tor>.0, going on to 10.1.<tor - 256>.0 and so on.
+            subnet = f"10.{tor_id // 256}.{tor_id % 256}"
             addr.SetBase(
-                ns.Ipv4Address(f"10.0.{tor_id}.0"),
+                ns.Ipv4Address(f"{subnet}.0"),
                 ns.Ipv4Mask("255.255.255.0"),
             )
             # Only the host end has an address. The gateway is symbolic: on a
             # point-to-point link, whatever the host sends reaches the ToR.
             ifaces = addr.Assign(ns.NetDeviceContainer(devs.Get(0)))
             host_ip = str(ifaces.GetAddress(0))
-            tor_ip = f"10.0.{tor_id}.2"
+            tor_ip = f"{subnet}.2"
             self._host_iface_addrs.append(host_ip)
             self._ip_to_tor[host_ip] = tor_id
             tor_host_devices[tor_id] = devs.Get(1)

@@ -4,7 +4,7 @@ Deploys the OpenOptics control plane on the Tofino2 testbed (1 OCS switch +
 1 physical ToR switch hosting 4 logical ToRs across 4 pipes), using:
 
   * backend     : Tofino
-  * topology    : opera(nb_node=4, nb_link=2, guardband=True)
+  * topology    : opera(nb_node=4, nb_link=2, guardband=True, shuffle=False)
   * routing     : routing_direct (Per-hop mode)
   * slice       : 50 us per time slice
   * arch        : direct
@@ -46,7 +46,7 @@ net = Toolbox.BaseNetwork(
     config_file=config_file,
 )
 
-circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True)
+circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True, shuffle=False)
 assert net.deploy_topo(circuits)
 paths = OpticalRouting.routing_direct(net.get_topo())
 assert net.deploy_routing(paths, routing_mode="Per-hop")

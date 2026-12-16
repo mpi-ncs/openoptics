@@ -10,6 +10,7 @@ User APIs
 
     openoptics.OpticalRouting.routing_direct
     openoptics.OpticalRouting.routing_direct_ta
+    openoptics.OpticalRouting.routing_fastest
     openoptics.OpticalRouting.routing_hoho
     openoptics.OpticalRouting.routing_ksp
     openoptics.OpticalRouting.routing_vlb

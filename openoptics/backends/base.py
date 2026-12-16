@@ -10,8 +10,10 @@
 
 import warnings
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
+
+from openoptics.TimeFlowTable import ANY
 
 
 def warn_if_overhead_exhausts_slice(
@@ -84,6 +86,44 @@ class TableEntry:
     is_default_action: bool = False
 
 
+_SLICE_FIELDS = ("arrival_ts", "send_ts")
+_NODE_FIELDS = ("tor_id", "dst", "dst_node", "cur_node", "send_port")
+
+
+def encode_any(entries: list, *, max_slice: int, max_node: int) -> list:
+    """Copy ToR table entries for switches that write ANY as 255.
+
+    Raises:
+        ValueError: a slice is above ``max_slice``, a port or ToR is above
+            ``max_node``, or a packet would be sent in slice 255.
+    """
+    def encode(value, name):
+        if value == ANY:
+            return 255
+        limit = max_slice if name in _SLICE_FIELDS else max_node
+        if value is not None and (value > limit or (name == "send_ts" and value == 255)):
+            raise ValueError(
+                f"{name}={value} is not supported by this backend: slices go up to "
+                f"{max_slice}, ports and ToRs up to {max_node}, and 255 means "
+                f"\"any\" (use TimeFlowTable.ANY for that)."
+            )
+        return value
+
+    def encode_dict(fields):
+        out = {k: encode(v, k) if k in _SLICE_FIELDS + _NODE_FIELDS else v
+               for k, v in fields.items()}
+        if "hops" in out:
+            out["hops"] = [
+                tuple(encode(v, name) for v, name in
+                      zip(hop, ("cur_node", "send_ts", "send_port")))
+                for hop in out["hops"]
+            ]
+        return out
+
+    return [replace(e, match_keys=encode_dict(e.match_keys),
+                    action_params=encode_dict(e.action_params)) for e in entries]
+
+
 class SwitchHandle:
     """A backend-agnostic reference to a switch."""
 
@@ -125,7 +165,7 @@ class BackendBase(ABC):
     # (Mininet P4 SR header tops out at 3, Tofino's SR action at 2, ns-3
     # ``OpenOpticsSourceRouteHeader::kMaxHops`` at 16). ``None`` = no
     # declared cap; ``BaseNetwork.deploy_routing`` consults this when
-    # ``routing_mode="Source"`` and warns if any path exceeds it.
+    # ``routing_mode="Source"`` and refuses paths that exceed it.
     max_source_route_hops: Optional[int] = None
 
     def run(self) -> None:

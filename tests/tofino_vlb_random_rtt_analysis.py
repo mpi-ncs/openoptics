@@ -1,6 +1,6 @@
 """VLB random RTT analysis: runtime-random intermediate selection.
 
-Uses routing_vlb(random=True) which emits send_port=255 sentinel for the first
+Uses routing_vlb(random=True) which emits ANY (255 on the switch) for the first
 hop.  The Tofino data plane picks a random port via Random<> per packet, then
 the transit ToR resolves the second hop via cal_port_slice_to_node.
 

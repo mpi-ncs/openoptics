@@ -10,6 +10,11 @@
 
 from typing import List, Union
 
+# "Any" in a slice, port or node field: skip the node check, send by node, or
+# pick a random port. Larger than any real number. Mininet and Tofino write it as 255
+# (see base.encode_any).
+ANY = 0xFFFFFFFF
+
 # Time flow table related classes:
 # TimeFlowHop: A hop in a time flow entry.
 # TimeFlowEntry: An entry in a time flow table.
@@ -46,7 +51,7 @@ class TimeFlowHop:
         """
         # desired next hop is for source routing to check missing slice
         if cur_node is None:
-            self.cur_node = 255 # Do not perform checking if the packet is delivered to the desired node.
+            self.cur_node = ANY # Do not perform checking if the packet is delivered to the desired node.
         else:
             self.cur_node = cur_node
         if send_port is not None:
@@ -54,7 +59,7 @@ class TimeFlowHop:
             self.send_ts = send_ts
         elif send_node is not None:
             self.send_port_or_node = send_node
-            self.send_ts = 255 # if send_ts is 255 means this hop is indexed by node.
+            self.send_ts = ANY # if send_ts is ANY means this hop is indexed by node.
         else:
             raise ValueError("Must specify either send_port or send_node")
 
@@ -65,7 +70,7 @@ class TimeFlowHop:
         Returns:
             str: Formatted string with hop information
         """
-        if self.send_ts == 255: # send to a specific node
+        if self.send_ts == ANY: # send to a specific node
             return (
                 f"Current node: {self.cur_node} send to next node {self.send_port_or_node} "
             )
@@ -188,7 +193,7 @@ class Step:
     
         action = f"at {self.send_ts} time slice via port {self.send_port} to next node {self.send_node}\n"
         return (
-            f"Current node {self.cur_node if self.cur_node != 255 else '*'}, forwarded by {self.step_type}: "
+            f"Current node {self.cur_node if self.cur_node != ANY else '*'}, forwarded by {self.step_type}: "
             + action
         )
 

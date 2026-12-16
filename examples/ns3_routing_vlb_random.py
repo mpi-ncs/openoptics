@@ -1,7 +1,7 @@
 """VLB with a randomised first hop.
 
 ``routing_vlb(random=True)`` emits a source-routed first-hop sentinel
-``(cur_node=255, send_ts=255, send_port_or_node=255)`` meaning "the
+``(cur_node=ANY, send_ts=ANY, send_port_or_node=ANY)`` meaning "the
 ingress ToR picks an egress uplink uniformly at random and sends
 immediately in the current slice". The intermediate ToR then uses the
 node-type second hop to resolve the route to the final destination via

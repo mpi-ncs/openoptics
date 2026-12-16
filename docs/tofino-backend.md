@@ -49,7 +49,7 @@ net = Toolbox.BaseNetwork(
     config_file="openoptics-tofino.toml",
 )
 
-circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True)
+circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True, shuffle=False)
 net.deploy_topo(circuits)
 
 paths = OpticalRouting.routing_direct(net.get_topo())
