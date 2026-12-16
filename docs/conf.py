@@ -17,7 +17,7 @@ project = "OpenOptics"
 copyright = "2025, Network and Cloud Systems Group, MPI-INF"
 author = "Yiming Lei"
 with open(os.path.join(os.path.dirname(__file__), "..", "pyproject.toml")) as f:
-    version = re.search(r'^version = "(.+)"', f.read(), re.MULTILINE).group(1)
+    version = release = re.search(r'^version = "(.+)"', f.read(), re.MULTILINE).group(1)
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
