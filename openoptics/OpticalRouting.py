@@ -680,13 +680,15 @@ def routing_fastest(
     are told apart by their total number of hops.
 
     Routes are planned for a packet that is ready at the start of its arrival
-    slice, with empty queues. A packet that comes later in the slice may not
-    finish its hops in time: with Per-hop routing it takes the route of the
-    slice it is in by then, with Source routing it waits for its planned slice
-    in the next cycle.
+    slice, with empty queues and a fixed schedule. Source routing follows that
+    plan. With Per-hop routing, each ToR looks up its own route, as if the packet
+    still had the whole slice; when only a few hops fit in a slice, the packet can
+    then run out of time. By default, a packet that misses its slice waits a full
+    cycle. On ns-3, ``admission_control=True`` gives Per-hop packets the route of
+    a later slice instead.
 
     Args:
-        slice_to_topo: Topology for each time slice
+        slice_to_topo: Topology for each time slice, from ``net.get_topo()``
         slice_duration_us: Length of a slice, including the guardband
         guardband_us: Part of each slice in which nothing can be sent
         hop_latency_us: Time from one ToR to the next: sending the packet,
@@ -698,11 +700,12 @@ def routing_fastest(
     if hop_latency_us <= 0:
         raise ValueError("hop_latency_us must be positive")
     nb_ts = len(slice_to_topo)
-    nodes = sorted(slice_to_topo[0].nodes())
+    nodes = sorted(set().union(*(topo.nodes() for topo in slice_to_topo.values())))
     if nb_ts == 1 and guardband_us == 0:
         max_hops = len(nodes)       # the circuits never change
     else:
-        max_hops = int((slice_duration_us - guardband_us) / hop_latency_us)
+        # The margin keeps a hop that fits exactly, despite float rounding.
+        max_hops = int((slice_duration_us - guardband_us) / hop_latency_us + 1e-9)
         if max_hops < 1:
             raise ValueError(
                 f"No hop fits in a slice: {slice_duration_us} us with a "
@@ -714,7 +717,7 @@ def routing_fastest(
     for ts in range(nb_ts):
         topo = slice_to_topo[ts]
         into = {node: [] for node in nodes}
-        for node in nodes:
+        for node in topo.nodes():
             for peer in topo.neighbors(node):
                 if peer != node:
                     into[peer].append((node, find_send_port(topo, node, peer)))
@@ -743,7 +746,7 @@ def _fastest_routes_to(dst, nodes, senders, max_hops):
     # Equally good routes: prefer different nodes for each destination, so that
     # they do not all share the same links.
     order = list(nodes)
-    Random(dst).shuffle(order)
+    Random(nodes.index(dst)).shuffle(order)
     rank = {node: i for i, node in enumerate(order)}
 
     done = {}           # (node, slice) -> (hops in the last slice, hops, route)

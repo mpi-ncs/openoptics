@@ -36,8 +36,8 @@ Random VLB combines both. Any future feature that needs random port or
 node-indexed resolution reuses the same machinery — don't bolt on a parallel
 mechanism.
 
-In Python both are `TimeFlowTable.ANY`; the backend writes it as 255 because these
-fields have 8 bits. Real slice, port and ToR numbers therefore stop at 254.
+In Python both are `TimeFlowTable.ANY`; the backend writes it as 255. Slices
+go up to 65535, except that nothing can be sent in slice 255. ToRs go up to 238.
 
 ### 1.3 `nb_link` must match the wiring
 

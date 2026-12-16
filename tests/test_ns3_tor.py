@@ -435,6 +435,15 @@ class RoutingTests(RigTest):
         self.assertEqual(rig.drops(), {"NOT_LOCAL": 1})
         self.assertEqual(len(rig.host), 1)
 
+    def test_node_check_is_skipped_for_any_but_not_for_tor_255(self):
+        rig = Rig(tor_id=0)
+        rig.tor.SetVerifySrCurNode(True)
+        for i, cur_node in enumerate((ANY, ANY, 255)):
+            rig.feed_raw(1 + i, self.sr_packet(1, [(cur_node, 0, 0)]))
+        rig.run_until(50_000)
+        self.assertEqual(len(rig.out[0]), 2)
+        self.assertEqual(rig.drops(), {"WRONG_NODE": 1})
+
     def test_random_hop_only_picks_uplinks_with_a_circuit(self):
         rig = Rig(uplinks=3, slice_us=1_000)
         # In slice 0 uplinks 0 and 2 are lit; uplink 1 only in slice 1.

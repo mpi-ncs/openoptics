@@ -414,6 +414,11 @@ The optical switch does not buffer or re-send packets: each is transmitted once
 by the ToR and passes through. A packet must be inside the light window from its
 first bit to its last.
 
+With multi-hop per-hop routing (HoHo, `routing_fastest`), set
+`admission_control=True`. A ToR picks a route by arrival slice only, so a packet
+can be given a hop it has no time left for. Without the option it then waits a
+full cycle.
+
 There is no hop limit. Per-hop routes that form a loop keep packets moving until
 the run ends; `from_uplink` counts far above the delivered packets are the sign.
 

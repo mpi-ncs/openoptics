@@ -11,8 +11,8 @@
 from typing import List, Union
 
 # "Any" in a slice, port or node field: skip the node check, send by node, or
-# pick a random port. Larger than any real number. Mininet and Tofino store these
-# fields in 8 bits and write 255 instead (see base.narrow_to_8_bits).
+# pick a random port. Larger than any real number. Mininet and Tofino write it as 255
+# (see base.encode_any).
 ANY = 0xFFFFFFFF
 
 # Time flow table related classes:

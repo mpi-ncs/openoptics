@@ -192,6 +192,13 @@ class TestLiveEndpoint(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.shield(self.task), timeout=2)
         self.assertEqual(len(self.broker._subscribers), 0)
 
+    async def test_cancelled_while_idle(self):
+        await asyncio.sleep(0.01)
+        self.task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.task
+        self.assertEqual(len(self.broker._subscribers), 0)
+
     async def test_cancelled_while_the_client_leaves(self):
         """The cancellation must end at the scope it came from, however far the
         handler has got with cleaning up."""

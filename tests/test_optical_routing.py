@@ -634,19 +634,29 @@ class TestRoutingFastest(unittest.TestCase):
                     self.assertEqual(got, want)
 
     def test_per_hop_tables_reach_the_destination(self):
-        # A ToR looks up its own route, not the rest of the sender's.
+        # A ToR looks up its own route, not the rest of the sender's, so the
+        # hops of a slice can run out on the way. Continue as admission control
+        # does: with the route of the next slice.
         for name, topo in self.topologies():
+            nb_ts = len(topo)
             for max_hops in (1, 2, 3, 20):
                 with self.subTest(name, max_hops=max_hops):
-                    first = {(p.src, p.arrival_ts, p.dst): p.steps[0]
-                             for p in self.route(topo, max_hops)}
-                    for node, ts, dst in first:
-                        for _ in range(len(first)):
-                            if node == dst:
-                                break
-                            step = first[node, ts, dst]
-                            node, ts = step.send_node, step.send_ts
-                        self.assertEqual(node, dst)
+                    paths = self.route(topo, max_hops)
+                    first = {(p.src, p.arrival_ts, p.dst): p.steps[0] for p in paths}
+                    for path in paths:
+                        planned = self.cost(path, topo, max_hops)
+                        node, ts, wait, last = path.src, path.arrival_ts, 0, 0
+                        while node != path.dst:
+                            step = first[node, ts, path.dst]
+                            delta = (step.send_ts - ts) % nb_ts
+                            if not delta and last == max_hops:
+                                ts, wait, last = (ts + 1) % nb_ts, wait + 1, 0
+                                continue
+                            if delta:
+                                wait, last = wait + delta, 0
+                            node, ts, last = step.send_node, step.send_ts, last + 1
+                            self.assertLess(wait, 3 * nb_ts + len(topo[0]), "loop")
+                        self.assertGreaterEqual((wait, last), planned[:2])
 
     def test_prefers_fewer_hops_in_the_last_slice(self):
         # 0 -> 5 either takes 1 hop, waits, then 2 hops, or 2 hops, waits, 1 hop.
@@ -656,6 +666,22 @@ class TestRoutingFastest(unittest.TestCase):
         path = next(p for p in self.route(topo, 20)
                     if (p.src, p.arrival_ts, p.dst) == (0, 0, 5))
         self.assertEqual([s.send_node for s in path.steps], [2, 3, 5])
+
+    def test_a_hop_that_fits_exactly_counts(self):
+        # 0.3 / 0.1 is 2.9999999999999996 in floating point.
+        circuits = [[0, 0, 1, 0, 0], [0, 1, 2, 1, 0], [0, 2, 3, 1, 0], [1, 0, 3, 0, 1]]
+        paths = OpticalRouting.routing_fastest(
+            _build_slice_to_topo(4, circuits), 0.3, 0, 0.1)
+        path = next(p for p in paths if (p.src, p.arrival_ts, p.dst) == (0, 0, 3))
+        self.assertEqual([s.send_ts for s in path.steps], [0, 0, 0])
+
+    def test_nodes_missing_from_the_first_slice(self):
+        topo = {0: nx.DiGraph(), 1: nx.DiGraph()}
+        topo[0].add_edge(0, 1, port1=0)
+        topo[1].add_edge(1, 2, port1=3)
+        path = next(p for p in self.route(topo, 2)
+                    if (p.src, p.arrival_ts, p.dst) == (0, 0, 2))
+        self.assertEqual([(s.send_ts, s.send_port) for s in path.steps], [(0, 0), (1, 3)])
 
     def test_rejects_impossible_timing(self):
         topo = _rr_topo()

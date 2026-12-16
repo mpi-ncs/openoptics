@@ -495,18 +495,33 @@ class ConfigAndCleanupTests(NetTest):
 class LargeNetworkTests(NetTest):
 
     def test_slice_255_and_later_are_ordinary_slices(self):
-        # 0 and 1 are connected in slices 255 and 290 only.
-        circuits = [[ts, 2, 3, 0, 0] for ts in range(300)]
-        circuits += [[ts, 0, 1, 0, 0] for ts in (255, 290)]
+        # 0 and 1 are only connected in slice 255, 2 and 3 only in slice 290.
+        circuits = [[ts, 4, 5, 0, 0] for ts in range(300)]
+        circuits += [[255, 0, 1, 0, 0], [290, 2, 3, 0, 0]]
         for mode in ("Per-hop", "Source"):
             with self.subTest(mode=mode):
-                net = make_net(circuits, nb_node=4, routing_mode=mode,
+                net = make_net(circuits, nb_node=6, routing_mode=mode,
                                time_slice_duration_us=100, simulation_stop_s=0.07)
-                flow = net.udp_traffic().flow(0, 1, num_packets=60, interval_s=0.0005,
-                                              packet_size_bytes=64, start_s=0.001).install()[0]
+                traffic = net.udp_traffic()
+                for src, dst in ((0, 1), (2, 3)):
+                    traffic.flow(src, dst, num_packets=60, interval_s=0.0005,
+                                 packet_size_bytes=64, start_s=0.001)
+                flows = traffic.install()
                 run(net)
-                self.assertEqual(flow.stats().rx_packets, 60)
+                self.assertEqual([f.stats().rx_packets for f in flows], [60, 60])
                 self.assertEqual(net._backend.get_drop_reasons(), {})
+
+    def test_source_routes_over_the_header_limit_are_refused(self):
+        from openoptics import OpticalRouting
+        chain = [[0, i, i + 1, 1, 0] for i in range(17)]
+        net = make_net(chain, nb_node=18, nb_link=2, deploy=False)
+        paths = OpticalRouting.routing_fastest(net.get_topo(), 1_000, 0, 3)
+        with self.assertRaisesRegex(ValueError, "limit of 16 hops"):
+            net.deploy_routing(paths, routing_mode="Source")
+        net.deploy_routing(paths, routing_mode="Per-hop")
+        flow = net.udp_traffic().flow(0, 17, num_packets=3, interval_s=0.001).install()[0]
+        run(net)
+        self.assertEqual(flow.stats().rx_packets, 3)
 
     def test_more_than_256_tors(self):
         # Two hops through ToR 255, then one hop between ToRs above 255.

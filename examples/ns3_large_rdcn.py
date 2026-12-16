@@ -104,10 +104,11 @@ if __name__ == "__main__":
                      start_s=START_S + (i + rng.random()) * PROBE_GAP_US / 1e6)
     if args.load > 0:
         wire_bits = (BACKGROUND_PAYLOAD + WIRE_OVERHEAD) * 8
-        interval_s = wire_bits * BACKGROUND_PEERS / (LINK_GBPS * 1e9 * args.load)
+        peers = min(BACKGROUND_PEERS, nodes - 1)
+        interval_s = wire_bits * peers / (LINK_GBPS * 1e9 * args.load)
         for src in range(nodes):
             others = [n for n in range(nodes) if n != src]
-            for dst in rng.sample(others, BACKGROUND_PEERS):
+            for dst in rng.sample(others, peers):
                 start_s = rng.random() * interval_s
                 traffic.flow(src, dst, interval_s=interval_s,
                              num_packets=max(1, int((probe_end_s - start_s) / interval_s)),

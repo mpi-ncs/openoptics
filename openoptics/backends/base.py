@@ -86,40 +86,42 @@ class TableEntry:
     is_default_action: bool = False
 
 
-# Slice, port and node fields that Mininet and Tofino store in 8 bits.
-_8_BIT_FIELDS = ("tor_id", "dst", "dst_node", "arrival_ts",
-                 "cur_node", "send_ts", "send_port")
+_SLICE_FIELDS = ("arrival_ts", "send_ts")
+_NODE_FIELDS = ("tor_id", "dst", "dst_node", "cur_node", "send_port")
 
 
-def narrow_to_8_bits(entries: list) -> list:
-    """Copy ToR table entries for switches with 8-bit fields: ANY becomes 255.
+def encode_any(entries: list, *, max_slice: int, max_node: int) -> list:
+    """Copy ToR table entries for switches that write ANY as 255.
 
     Raises:
-        ValueError: a real slice, port or ToR number is 255 or more.
+        ValueError: a slice is above ``max_slice``, a port or ToR is above
+            ``max_node``, or a packet would be sent in slice 255.
     """
-    def narrow(value, name):
+    def encode(value, name):
         if value == ANY:
             return 255
-        if value is not None and int(value) >= 255:
+        limit = max_slice if name in _SLICE_FIELDS else max_node
+        if value is not None and (value > limit or (name == "send_ts" and value == 255)):
             raise ValueError(
-                f"{name}={value} does not fit: this backend supports slice, port "
-                f"and ToR numbers up to 254. Use the ns-3 backend for larger "
-                f"networks, or TimeFlowTable.ANY if you meant the wildcard."
+                f"{name}={value} is not supported by this backend: slices go up to "
+                f"{max_slice}, ports and ToRs up to {max_node}, and 255 means "
+                f"\"any\" (use TimeFlowTable.ANY for that)."
             )
         return value
 
-    def narrow_dict(fields):
-        out = {k: narrow(v, k) if k in _8_BIT_FIELDS else v for k, v in fields.items()}
+    def encode_dict(fields):
+        out = {k: encode(v, k) if k in _SLICE_FIELDS + _NODE_FIELDS else v
+               for k, v in fields.items()}
         if "hops" in out:
             out["hops"] = [
-                tuple(narrow(v, name) for v, name in
+                tuple(encode(v, name) for v, name in
                       zip(hop, ("cur_node", "send_ts", "send_port")))
                 for hop in out["hops"]
             ]
         return out
 
-    return [replace(e, match_keys=narrow_dict(e.match_keys),
-                    action_params=narrow_dict(e.action_params)) for e in entries]
+    return [replace(e, match_keys=encode_dict(e.match_keys),
+                    action_params=encode_dict(e.action_params)) for e in entries]
 
 
 class SwitchHandle:
@@ -163,7 +165,7 @@ class BackendBase(ABC):
     # (Mininet P4 SR header tops out at 3, Tofino's SR action at 2, ns-3
     # ``OpenOpticsSourceRouteHeader::kMaxHops`` at 16). ``None`` = no
     # declared cap; ``BaseNetwork.deploy_routing`` consults this when
-    # ``routing_mode="Source"`` and warns if any path exceeds it.
+    # ``routing_mode="Source"`` and refuses paths that exceed it.
     max_source_route_hops: Optional[int] = None
 
     def run(self) -> None:

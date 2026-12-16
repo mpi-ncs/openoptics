@@ -121,8 +121,10 @@ def opera(nb_node, nb_link, nodes=None, disable_last_ts=False, guardband=False,
         nodes: List of nodes (optional)
         disable_last_ts: Remove the last active time slice per port
         guardband: Insert guardband time slices where ports change connection.
-        shuffle: Shuffle the round-robin order, so that the links of each slice
-            form a well-mixed graph with short paths. False keeps the plain order.
+        shuffle: Shuffle the round-robin order, which shortens the paths within a
+            slice. False keeps the plain order. If ``nb_node - 1`` is not prime,
+            some slices may split into groups that cannot reach each other until
+            a later slice; another seed may avoid it.
         seed: Seed of the shuffle. The same seed always gives the same schedule.
 
     Returns:
