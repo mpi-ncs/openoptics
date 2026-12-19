@@ -177,6 +177,16 @@ packages = [
 "openoptics.backends.mininet" = [
     "targets/**",
 ]
+# Written into the package directory by the Tofino backend at deploy time. They
+# carry the testbed's hostnames, IPs and MACs, so they stay local.
+"openoptics.backends.tofino" = [
+    "**/openoptics_config.json",
+    "**/*_entries*.json",
+    "**/schedule.txt",
+    "openoptics-tofino.toml",
+    "emulated-ocs/ocs",
+    "openoptics-tor/openoptics_tor",
+]
 "openoptics._bundled_examples" = [
     "*.csv",
     "*.json",

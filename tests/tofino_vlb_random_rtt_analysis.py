@@ -48,7 +48,7 @@ for attempt in range(30):
 
 print()
 print("=== Ping: 100 pings, 0.2s interval (ToR 0 → ToR 1) ===")
-dst_ip = net._backend._tor_to_ip.get(1, "10.29.2.12")
+dst_ip = net._backend._tor_to_ip[1]  # host_ip of ToR 1 in the config file
 out = net._backend.server_exec(0, f"ping -c 100 -i 0.2 -W 2 {dst_ip} 2>&1")
 
 rtts = []
