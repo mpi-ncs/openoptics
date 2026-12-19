@@ -61,6 +61,17 @@ from openoptics.backends.base import (
 
 logger = logging.getLogger(__name__)
 
+# Subdirectories of the Tofino sources, one per switch role. The run directory
+# mirrors them.
+_DEPLOY_SUBDIRS = ("emulated-ocs", "openoptics-tor")
+
+
+def _default_run_dir() -> Path:
+    """``$OPENOPTICS_STATE_DIR/tofino`` (default ``~/.openoptics/tofino``)."""
+    raw = os.environ.get("OPENOPTICS_STATE_DIR")
+    state_dir = Path(raw).expanduser() if raw else Path.home() / ".openoptics"
+    return state_dir / "tofino"
+
 
 class ConfigurationError(ValueError):
     """Raised when the Tofino config has placeholder sentinels or invalid timing.
@@ -102,6 +113,7 @@ class TofinoBackend(BackendBase):
             "skip_deploy",
             "build_p4",
             "tofino_repo",
+            "run_dir",
         }
 
     def __init__(self):
@@ -129,6 +141,7 @@ class TofinoBackend(BackendBase):
         self._config: Optional[dict] = None
         self._deployer = None
         self._tofino_repo: Optional[Path] = None
+        self._run_dir: Optional[Path] = None
 
         # Deployment state
         self._ocs_deployed: bool = False
@@ -171,6 +184,7 @@ class TofinoBackend(BackendBase):
         skip_deploy: bool = False,
         build_p4: Optional[bool] = None,
         tofino_repo: Optional[str] = None,
+        run_dir: Optional[str] = None,
         **backend_kwargs,
     ) -> None:
         """Parse config and prepare for deployment.
@@ -193,6 +207,13 @@ class TofinoBackend(BackendBase):
             self._tofino_repo = Path(tofino_repo)
         else:
             self._tofino_repo = Path(__file__).parent
+
+        # Files generated for one deployment (schedule, table entries, runtime
+        # config) carry the testbed's addresses. They go to a run directory,
+        # never next to the sources, and are uploaded on top of them.
+        self._run_dir = Path(run_dir).expanduser() if run_dir else _default_run_dir()
+        for subdir in _DEPLOY_SUBDIRS:
+            (self._run_dir / subdir).mkdir(parents=True, exist_ok=True)
 
         # Load config
         self._config = self._load_config(config_file)
@@ -283,7 +304,9 @@ class TofinoBackend(BackendBase):
         # Create deployer (for SSH connections)
         if config:
             from openoptics.backends.tofino.deploy import TofinoDeployer
-            self._deployer = TofinoDeployer(config, tofino_repo=self._tofino_repo)
+            self._deployer = TofinoDeployer(
+                config, tofino_repo=self._tofino_repo, run_dir=self._run_dir
+            )
             if self._build_p4 is not None:
                 self._deployer._build_p4_flag = self._build_p4
             self._deployer._nb_time_slices = self._nb_time_slices
@@ -725,13 +748,13 @@ class TofinoBackend(BackendBase):
 
         # Generate JSON from TableEntry objects
         ocs_json = self._gen_ocs_json(entries)
-        json_path = self._tofino_repo / "emulated-ocs" / "ocs_entries.json"
+        json_path = self._run_dir / "emulated-ocs" / "ocs_entries.json"
         with open(json_path, "w") as f:
             json.dump(ocs_json, f, indent=2)
         logger.info("Generated OCS JSON with %d entries.", len(ocs_json["entries"]))
 
         # Write runtime config for the remote setup script
-        self._write_config(self._tofino_repo / "emulated-ocs" / "openoptics_config.json")
+        self._write_config(self._run_dir / "emulated-ocs" / "openoptics_config.json")
 
         # Ensure jump host is connected before spawning a thread so that
         # _jump_pkey is available and ssh_connect won't need a password prompt.
@@ -807,7 +830,7 @@ class TofinoBackend(BackendBase):
             pipe_id = self._tor_pipe_ids.get(tor_id, tor_id % 4)
             tor_json = self._gen_tor_json(tor_id, pipe_id, entries)
 
-            json_path = self._tofino_repo / "openoptics-tor" / f"tor_entries_tor{tor_id}.json"
+            json_path = self._run_dir / "openoptics-tor" / f"tor_entries_tor{tor_id}.json"
             with open(json_path, "w") as f:
                 json.dump(tor_json, f, indent=2)
             logger.info("Generated ToR %d JSON with %d per-hop, %d source-routing, "
@@ -820,7 +843,7 @@ class TofinoBackend(BackendBase):
                         pipe_id)
 
         # Write runtime config for the remote setup script
-        self._write_config(self._tofino_repo / "openoptics-tor" / "openoptics_config.json")
+        self._write_config(self._run_dir / "openoptics-tor" / "openoptics_config.json")
 
         # Deploy all ToR switches in parallel
         self._deployer.deploy_tors(
@@ -1064,8 +1087,8 @@ class TofinoBackend(BackendBase):
                         f"topology (e.g. opera(..., guardband=True))."
                     )
 
-        for out_dir in ("emulated-ocs", "openoptics-tor"):
-            schedule_path = self._tofino_repo / out_dir / "schedule.txt"
+        for out_dir in _DEPLOY_SUBDIRS:
+            schedule_path = self._run_dir / out_dir / "schedule.txt"
             with open(schedule_path, "w") as f:
                 for row in schedule:
                     f.write("\t".join(str(v) for v in row) + "\n")

@@ -8,9 +8,13 @@
 
 import os
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import networkx as nx
 
 from openoptics.TimeFlowTable import ANY
 from openoptics.backends.base import BackendBase, SwitchHandle
@@ -352,6 +356,46 @@ class TestTofinoLoadTable(unittest.TestCase):
 
     def test_slices_above_255_are_accepted(self):
         self.assertEqual(self.load(_vlb_entry(256))[0].match_keys["arrival_ts"], 256)
+
+
+class TestTofinoRunDir(unittest.TestCase):
+    """Files generated for a deployment go to the run directory, not the sources."""
+
+    def setup_backend(self, tmp, **kwargs):
+        from openoptics.backends.tofino.backend import TofinoBackend
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(repo)
+        backend = TofinoBackend()
+        # No switches involved: an empty config means nothing is deployed.
+        backend._load_config = lambda config_file: {}
+        backend.setup(
+            nb_node=2, nb_host_per_tor=1, nb_link=1, nb_time_slices=2,
+            time_slice_duration_us=500, guardband_us=0, calendar_queue_mode=0,
+            tofino_repo=repo, **kwargs,
+        )
+        graph = nx.DiGraph()
+        graph.add_edge(0, 1, port1=0, port2=0)
+        empty = nx.DiGraph()
+        empty.add_nodes_from([0, 1])
+        backend.gen_schedule({0: graph, 1: empty})
+        return backend, repo
+
+    def test_schedule_is_written_to_run_dir_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = os.path.join(tmp, "run")
+            _, repo = self.setup_backend(tmp, run_dir=run_dir)
+            for subdir in ("emulated-ocs", "openoptics-tor"):
+                with open(os.path.join(run_dir, subdir, "schedule.txt")) as f:
+                    self.assertEqual(f.read(), "1\t0\n-1\t-1\n")
+            self.assertEqual(os.listdir(repo), [])
+
+    def test_default_run_dir_is_under_the_state_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"OPENOPTICS_STATE_DIR": os.path.join(tmp, "state")}):
+                backend, repo = self.setup_backend(tmp)
+            self.assertEqual(str(backend._run_dir), os.path.join(tmp, "state", "tofino"))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "state", "tofino", "openoptics-tor", "schedule.txt")))
+            self.assertEqual(os.listdir(repo), [])
 
 
 if __name__ == "__main__":

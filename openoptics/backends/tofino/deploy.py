@@ -49,11 +49,18 @@ class TofinoDeployer:
     tofino_repo:
         Absolute path to the directory
         that contains ``emulated-ocs/`` and ``openoptics-tor/``.
+    run_dir:
+        Directory with the same two subdirectories, holding the files
+        generated for this deployment. They are uploaded on top of the
+        sources. ``None`` uploads the sources only.
     """
 
-    def __init__(self, config: dict, tofino_repo: Path) -> None:
+    def __init__(
+        self, config: dict, tofino_repo: Path, run_dir: Optional[Path] = None
+    ) -> None:
         self._config = config
         self._tofino_repo = Path(tofino_repo)
+        self._run_dir = Path(run_dir) if run_dir else None
         self._sde_path: str = config.get("sde", {}).get("path", "/home/p4/bf-sde-9.12.0")
         self._sde_install: str = config.get("sde", {}).get(
             "install", "/home/p4/bf-sde-9.12.0/install"
@@ -93,9 +100,8 @@ class TofinoDeployer:
         self._ssh_clients["ocs"] = ssh
 
         # Upload emulated-ocs/ directory
-        local_dir = self._tofino_repo / "emulated-ocs"
         remote_dir = remote_workdir + "/emulated-ocs"
-        self._upload_dir(ssh, local_dir, remote_dir)
+        self._upload_dir(ssh, "emulated-ocs", remote_dir)
 
         # Compile P4 on the switch (blocking)
         self._build_p4(
@@ -184,9 +190,8 @@ class TofinoDeployer:
         logger.info("Deploying ToR %s (%s) ...", sw_key, host)
 
         # Upload openoptics-tor/ directory
-        local_dir = self._tofino_repo / "openoptics-tor"
         remote_dir = remote_workdir + "/openoptics-tor"
-        self._upload_dir(ssh, local_dir, remote_dir)
+        self._upload_dir(ssh, "openoptics-tor", remote_dir)
 
         # Compile P4 on the switch (blocking)
         self._build_p4(
@@ -503,8 +508,11 @@ class TofinoDeployer:
     # Files to skip during upload (compiled binaries, large precomputed tables)
     _UPLOAD_SKIP = {"openoptics_tor", "ocs", ".git"}
 
-    def _upload_dir(self, ssh, local_dir: Path, remote_dir: str) -> None:
-        """Recursively upload a local directory to the remote host via SFTP.
+    def _upload_dir(self, ssh, subdir: str, remote_dir: str) -> None:
+        """Upload ``subdir`` of the sources, then of the run directory, via SFTP.
+
+        Both land in ``remote_dir``, so the setup scripts find the generated
+        files next to themselves.
 
         Pre-cleans `remote_dir` so a previous deploy's leftover files
         (possibly owned by `root` if a former run used `sudo`) don't trigger
@@ -528,7 +536,9 @@ class TofinoDeployer:
             )
         sftp = ssh.open_sftp()
         try:
-            self._sftp_put_dir(sftp, local_dir, remote_dir)
+            self._sftp_put_dir(sftp, self._tofino_repo / subdir, remote_dir)
+            if self._run_dir is not None:
+                self._sftp_put_dir(sftp, self._run_dir / subdir, remote_dir)
         finally:
             sftp.close()
 
