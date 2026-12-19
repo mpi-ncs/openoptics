@@ -137,7 +137,8 @@ class OpticalCLI(cmd.Cmd):
 
         self.base_network.dashboard.update_topology(self.base_network.slice_to_topo)
         self.base_network.deploy_topo()
-        self.base_network.activate_calendar_queue()
+        if self.base_network.arch_mode == "TA":
+            self.base_network.activate_calendar_queue()
 
     def do_disconnect(self, line):
         """Disconnect two nodes by reconfiguring OCS.
@@ -185,7 +186,8 @@ class OpticalCLI(cmd.Cmd):
 
         self.base_network.dashboard.update_topology(self.base_network.slice_to_topo)
         self.base_network.deploy_topo()
-        self.base_network.activate_calendar_queue()
+        if self.base_network.arch_mode == "TA":
+            self.base_network.activate_calendar_queue()
 
     # ------------------------------------------------------------------
     # Monitoring commands

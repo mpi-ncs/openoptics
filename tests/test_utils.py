@@ -311,5 +311,41 @@ class TestMetricToMatrix(unittest.TestCase):
         self.assertEqual(utils.metric_to_matrix({}), {})
 
 
+
+class TestPath2EntriesKeepsPaths(unittest.TestCase):
+
+    def test_per_hop_does_not_truncate_the_callers_path(self):
+        steps = [
+            Step(cur_node=0, step_type="port", send_port=0, send_ts=0, send_node=1),
+            Step(cur_node=1, step_type="port", send_port=0, send_ts=1, send_node=2),
+        ]
+        path = Path(src=0, arrival_ts=0, dst=2, steps=steps)
+        entries = utils.path2entries([path], routing_mode="Per-hop")
+        self.assertEqual(len(entries[0][0].hops), 1)
+        self.assertEqual(len(path.steps), 2)
+
+
+class TestWildcardArrivalWithNodeHop(unittest.TestCase):
+    """A hop that forwards by node keeps send_ts=ANY in every per-slice entry."""
+
+    def test_per_hop(self):
+        entry = TimeFlowEntry(dst=2, arrival_ts=None, hops=TimeFlowHop(cur_node=0, send_node=2))
+        result = utils.tor_table_routing_per_hop(entry, nb_time_slices=3)
+        self.assertEqual([e.match_keys["arrival_ts"] for e in result], [0, 1, 2])
+        for e in result:
+            self.assertEqual(e.action_params["send_ts"], utils.ANY)
+            self.assertEqual(e.action_params["send_port"], 2)
+
+    def test_source(self):
+        hops = [
+            TimeFlowHop(cur_node=0, send_port=1, send_ts=0),
+            TimeFlowHop(cur_node=1, send_node=2),
+        ]
+        entry = TimeFlowEntry(dst=2, arrival_ts=None, hops=hops)
+        result = utils.tor_table_routing_source(entry, nb_time_slices=3)
+        for i, e in enumerate(result):
+            self.assertEqual(e.action_params["hops"], [(0, i, 1), (1, utils.ANY, 2)])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,12 +7,17 @@
 # Tests for openoptics/Toolbox.py (BaseNetwork).
 # Backend is replaced with FakeBackend so no Mininet/Docker is required.
 
+import contextlib
+import io
 import os
 import sys
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import networkx as nx
 
 from helpers import FakeBackend
 from openoptics.Toolbox import BaseNetwork
@@ -405,6 +410,219 @@ class TestUnitParameterResolution(unittest.TestCase):
     def test_guardband_default_is_25ms(self):
         net = self._make_with(time_slice_duration_us=50)
         self.assertEqual(net.guardband_us, 25_000)
+
+
+
+# ---------------------------------------------------------------------------
+# BaseNetwork input validation
+# ---------------------------------------------------------------------------
+
+class TestArchModeValidation(unittest.TestCase):
+
+    def test_unknown_arch_mode_raises(self):
+        for arch_mode in ("ta", "to", "XX", None):
+            with self.subTest(arch_mode=arch_mode):
+                with self.assertRaisesRegex(ValueError, "arch_mode"):
+                    _make_net(arch_mode=arch_mode)
+
+    def test_ta_is_accepted(self):
+        net, _ = _make_net(arch_mode="TA")
+        self.assertEqual(net.calendar_queue_mode, 1)
+
+
+class TestConnectValidation(unittest.TestCase):
+
+    def setUp(self):
+        self.net, _ = _make_net(nb_node=4, nb_link=2)
+
+    def test_port_out_of_range_raises(self):
+        for ports in ({"port1": 2}, {"port2": 2}, {"port1": -1}):
+            with self.subTest(ports=ports):
+                with self.assertRaisesRegex(ValueError, "port"):
+                    self.net.connect(0, 0, 1, **ports)
+        self.assertEqual(self.net.slice_to_topo.get(0, nx.DiGraph()).number_of_edges(), 0)
+
+    def test_parallel_link_is_refused(self):
+        self.assertTrue(self.net.connect(0, 0, 1, port1=0, port2=0))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertFalse(self.net.connect(0, 0, 1, port1=1, port2=1))
+        self.assertIn("arallel links", buf.getvalue())
+        # The first circuit is untouched and the refused ports stay free.
+        self.assertEqual(self.net.slice_to_topo[0][0][1]["port1"], 0)
+        self.assertTrue(self.net.connect(0, 0, 2, port1=1, port2=1))
+
+    def test_parallel_link_in_reverse_direction_is_refused(self):
+        self.net.connect(0, 0, 1, port1=0, port2=0)
+        self.assertFalse(self.net.connect(0, 1, 0, port1=1, port2=1))
+
+    def test_same_pair_in_another_slice_is_allowed(self):
+        self.net.connect(0, 0, 1, port1=0, port2=0)
+        self.assertTrue(self.net.connect(1, 0, 1, port1=1, port2=1))
+
+    def test_deploy_topo_fails_on_parallel_links(self):
+        self.assertFalse(self.net.deploy_topo([(0, 0, 1, 0, 0), (0, 0, 1, 1, 1)]))
+
+    def test_self_loop_still_connects(self):
+        self.assertTrue(self.net.connect(0, 0, 0, port1=1, port2=1))
+        self.assertTrue(self.net.slice_to_topo[0].has_edge(0, 0))
+
+    def test_opera_with_self_loops_deploys(self):
+        from openoptics import OpticalTopo
+        self.assertTrue(self.net.deploy_topo(OpticalTopo.opera(nb_node=4, nb_link=2)))
+
+
+class TestDisconnectValidation(unittest.TestCase):
+
+    def setUp(self):
+        self.net, _ = _make_net(nb_node=4, nb_link=2)
+        self.net.connect(0, 0, 1, port1=0, port2=0)
+
+    def test_never_used_port_returns_false(self):
+        self.assertFalse(self.net.disconnect(0, 0, 1, port1=1, port2=1))
+        self.assertTrue(self.net.slice_to_topo[0].has_edge(0, 1))
+
+    def test_ports_of_other_circuits_return_false(self):
+        # Port 1 of nodes 0 and 1 is busy, but with other neighbours.
+        self.net.connect(0, 0, 2, port1=1, port2=1)
+        self.net.connect(0, 1, 3, port1=1, port2=1)
+        self.assertFalse(self.net.disconnect(0, 0, 1, port1=1, port2=1))
+        self.assertTrue(self.net.slice_to_topo[0].has_edge(0, 1))
+        self.assertTrue(self.net.slice_to_topo[0].has_edge(0, 2))
+        # Port 1 of node 0 is still taken.
+        self.assertFalse(self.net.connect(0, 0, 3, port1=1, port2=0))
+
+    def test_self_loop_can_be_disconnected(self):
+        # opera() parks unused ports on self-loops, which have no reverse edge.
+        self.net.connect(0, 2, 2, port1=1, port2=1)
+        self.assertTrue(self.net.disconnect(0, 2, 2, port1=1, port2=1))
+        self.assertFalse(self.net.slice_to_topo[0].has_edge(2, 2))
+
+
+# ---------------------------------------------------------------------------
+# BaseNetwork.deploy_routing() — arch mode and return value
+# ---------------------------------------------------------------------------
+
+class RefusingBackend(FakeBackend):
+    """Refuses routing entries for one ToR."""
+
+    refused = "tor1"
+
+    def load_table(self, switch_name, entries, **kwargs):
+        super().load_table(switch_name, entries, **kwargs)
+        is_routing = any(e.table == "per_hop_routing" for e in entries)
+        return not (is_routing and switch_name == self.refused)
+
+
+class TestDeployRoutingArchMode(unittest.TestCase):
+
+    def _routing_send_ts(self, backend):
+        return {
+            (e.match_keys["dst"], e.action_params["send_ts"])
+            for _, entries in backend.loaded
+            for e in entries
+            if e.table == "per_hop_routing"
+        }
+
+    def _ta_net(self):
+        from openoptics import OpticalTopo
+        net, backend = _make_net(nb_node=4, arch_mode="TA")
+        net.deploy_topo(OpticalTopo.static_topo(nb_node=4, nb_link=1))
+        backend.loaded.clear()
+        return net, backend, OpticalRouting.routing_direct_ta(net.get_topo())
+
+    def test_defaults_to_the_network_arch_mode(self):
+        net, backend, paths = self._ta_net()
+        self.assertTrue(net.deploy_routing(paths))
+        # In TA the queue (send_ts) is the destination node.
+        pairs = self._routing_send_ts(backend)
+        self.assertTrue(pairs)
+        self.assertTrue(all(dst == send_ts for dst, send_ts in pairs), pairs)
+
+    def test_explicit_arch_mode_is_honoured(self):
+        net, backend, paths = self._ta_net()
+        net.deploy_routing(paths, arch_mode="TO")
+        # routing_direct_ta leaves send_ts unset; only TA fills in the queue.
+        pairs = self._routing_send_ts(backend)
+        self.assertTrue(pairs)
+        self.assertTrue(all(send_ts is None for _, send_ts in pairs), pairs)
+
+    def test_returns_false_when_a_node_refuses_entries(self):
+        from openoptics import OpticalTopo
+        backend = RefusingBackend(nb_node=4)
+        with patch("openoptics.Toolbox.create_backend", return_value=backend):
+            net = BaseNetwork(name="test_net", nb_node=4, use_webserver=False)
+        net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
+        backend.loaded.clear()
+        paths = OpticalRouting.routing_direct(net.get_topo())
+        self.assertFalse(net.deploy_routing(paths))
+        # The other nodes still get their entries.
+        loaded = {sw for sw, entries in backend.loaded
+                  if any(e.table == "per_hop_routing" for e in entries)}
+        self.assertEqual(loaded, {"tor0", "tor1", "tor2", "tor3"})
+
+
+# ---------------------------------------------------------------------------
+# BaseNetwork.start_traffic_aware()
+# ---------------------------------------------------------------------------
+
+class TestStartTrafficAware(unittest.TestCase):
+
+    def setUp(self):
+        from openoptics import OpticalTopo
+        self.net, self.backend = _make_net(nb_node=4, arch_mode="TA")
+        self.net.deploy_topo(OpticalTopo.static_topo(nb_node=4, nb_link=1))
+        self.net.device_manager = MagicMock()
+        self.net.device_manager.get_device_metric.return_value = {}
+        self.net.start_monitor = MagicMock()
+        self.threads_before = threading.active_count()
+
+    def test_takes_no_routing_arguments(self):
+        import inspect
+        params = inspect.signature(BaseNetwork.start_traffic_aware).parameters
+        self.assertEqual(list(params), ["self", "topo_func", "update_interval"])
+
+    def test_cli_error_still_stops_thread_and_network(self):
+        self.net.start_cli = MagicMock(side_effect=KeyError("cli"))
+        with self.assertRaises(KeyError):
+            self.net.start_traffic_aware(update_interval=60)
+        self.assertTrue(self.backend.stop_called)
+        self.assertEqual(threading.active_count(), self.threads_before)
+
+    def test_topology_is_redeployed(self):
+        called = threading.Event()
+
+        def topo_func(nb_node, nb_link, traffic_matrix, prev_circuits):
+            called.set()
+            return [(0, 0, 2, 0, 0), (0, 1, 3, 0, 0)]
+
+        deployed = threading.Event()
+        activate = self.net.activate_calendar_queue
+
+        def activate_and_flag():
+            activate()
+            if called.is_set():
+                deployed.set()
+
+        self.net.activate_calendar_queue = activate_and_flag
+        self.net.start_cli = lambda: deployed.wait(timeout=5)
+        self.assertIsNone(self.net.start_traffic_aware(topo_func, update_interval=60))
+        self.assertTrue(self.net.slice_to_topo[0].has_edge(0, 2))
+        self.assertTrue(self.backend.stop_called)
+
+    def test_failed_redeploy_is_reported(self):
+        called = threading.Event()
+
+        def topo_func(nb_node, nb_link, traffic_matrix, prev_circuits):
+            called.set()
+            # Port 0 of node 0 is used twice: deploy_topo() returns False.
+            return [(0, 0, 1, 0, 0), (0, 0, 2, 0, 0)]
+
+        self.net.start_cli = lambda: called.wait(timeout=5)
+        with self.assertRaisesRegex(RuntimeError, "[Tt]raffic-aware"):
+            self.net.start_traffic_aware(topo_func, update_interval=60)
+        self.assertTrue(self.backend.stop_called)
+        self.assertEqual(threading.active_count(), self.threads_before)
 
 
 if __name__ == "__main__":

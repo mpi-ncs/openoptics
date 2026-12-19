@@ -462,10 +462,9 @@ def _reconstruct_full_path(parent, start_state):
     """
     steps: List[Step] = []
     cur = start_state
-    # A bounded walk guards against pathological cycles; in practice each
-    # wait strictly advances cur_slice and each tx strictly decrements the
-    # remaining-hop budget, so the walk terminates in O(nb_ts + max_hop).
-    for _ in range(1024):
+    # A bounded walk guards against pathological cycles. A sound chain visits
+    # each state in ``parent`` at most once before it reaches the goal.
+    for _ in range(len(parent) + 1):
         entry = parent.get(cur)
         if entry is None:
             # Reached a goal state (we're at dst).
@@ -554,7 +553,7 @@ def _reconstruct_full_path_2d(parent, start_state):
     """Walk a 2D parent chain from ``start_state = (T, C)`` to dst."""
     steps: List[Step] = []
     cur = start_state
-    for _ in range(1024):
+    for _ in range(len(parent) + 1):
         entry = parent.get(cur)
         if entry is None:
             return steps

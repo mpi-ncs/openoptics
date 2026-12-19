@@ -18,7 +18,7 @@ __all__ = [
     "OpticalTopo",
     "TimeFlowTable",
     "DeviceManager",
-    "Dashboard",
+    "dashboard",
     "OpticalCLI",
     "utils",
     "backends",
