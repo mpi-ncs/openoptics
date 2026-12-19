@@ -398,5 +398,28 @@ class TestTofinoRunDir(unittest.TestCase):
             self.assertEqual(os.listdir(repo), [])
 
 
+
+@unittest.skipUnless(HAS_MININET, "Mininet not installed")
+class TestMininetHostsPerTor(unittest.TestCase):
+
+    def test_more_than_one_host_per_tor_is_refused(self):
+        from openoptics.backends.mininet.backend import MininetBackend
+
+        with patch("openoptics.backends.mininet.backend.Topo") as topo, \
+             patch("os.system") as system:
+            with self.assertRaisesRegex(NotImplementedError, "nb_host_per_tor=2"):
+                MininetBackend().setup(
+                    nb_node=2,
+                    nb_host_per_tor=2,
+                    nb_link=1,
+                    nb_time_slices=1,
+                    time_slice_duration_us=128_000,
+                    guardband_us=25_000,
+                    calendar_queue_mode=0,
+                )
+        topo.assert_not_called()
+        system.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
