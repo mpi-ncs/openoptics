@@ -341,6 +341,49 @@ class TestMininetLoadTable(unittest.TestCase):
         self.switch.cmd.assert_not_called()
 
 
+@unittest.skipUnless(HAS_MININET, "Mininet not installed")
+class TestMininetRandomUplinkTables(unittest.TestCase):
+    """The tables behind a hop with ANY as port and slice (random uplink)."""
+
+    def setUp(self):
+        from unittest.mock import MagicMock
+        from openoptics.backends.mininet.backend import MininetBackend
+        self.backend = MininetBackend()
+        self.backend._tor_switches = [SwitchHandle(f"tor{i}", 9091 + i) for i in range(4)]
+        self.backend._nb_link = 3
+        self.backend.load_table = MagicMock()
+        self.backend.clear_table = MagicMock()
+
+    def test_random_value_maps_to_every_uplink(self):
+        self.backend._load_random_to_uplink()
+        self.assertEqual(self.backend.load_table.call_count, 4)
+        entries = self.backend.load_table.call_args[0][1]
+        self.assertEqual([e.match_keys["random_value"] for e in entries], list(range(256)))
+        self.assertEqual([e.action_params["uplink"] for e in entries],
+                         [value % 3 for value in range(256)])
+
+    def test_uplink_waits_for_its_next_circuit(self):
+        # tor0 uplink 0 has a circuit in slices 0 and 2; uplink 1 in slice 3 only.
+        slice_to_topo = {ts: nx.DiGraph() for ts in range(4)}
+        slice_to_topo[0].add_edge(0, 1, port1=0, port2=0)
+        slice_to_topo[2].add_edge(0, 2, port1=0, port2=0)
+        slice_to_topo[3].add_edge(0, 3, port1=1, port2=0)
+        self.backend.gen_schedule(slice_to_topo)
+
+        self.backend.clear_table.assert_any_call("tor0", "cal_port_slice_to_port")
+        loaded = dict(call[0] for call in self.backend.load_table.call_args_list)
+        send_ts = {
+            (e.match_keys["uplink"], e.match_keys["arrival_ts"]):
+                (e.action_params["egress_port"], e.action_params["send_ts"])
+            for e in loaded["tor0"]
+        }
+        self.assertEqual(send_ts, {
+            (0, 0): (0, 0), (0, 1): (0, 2), (0, 2): (0, 2), (0, 3): (0, 0),
+            (1, 0): (1, 3), (1, 1): (1, 3), (1, 2): (1, 3), (1, 3): (1, 3),
+        })
+        self.assertEqual(loaded["tor1"], [])    # no uplink of tor1 sends in any slice
+
+
 class TestTofinoLoadTable(unittest.TestCase):
 
     def load(self, entry):
