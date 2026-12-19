@@ -6,6 +6,7 @@
 #
 # Tests for openoptics/backends/base.py and openoptics/backends/__init__.py
 
+import json
 import os
 import sys
 import tempfile
@@ -396,6 +397,138 @@ class TestTofinoRunDir(unittest.TestCase):
             self.assertEqual(str(backend._run_dir), os.path.join(tmp, "state", "tofino"))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "state", "tofino", "openoptics-tor", "schedule.txt")))
             self.assertEqual(os.listdir(repo), [])
+
+
+def _tofino_config(logical_tors):
+    """A config with one physical ToR switch. Addresses are documentation ones."""
+    return {
+        "ocs_switch": {"host": "192.0.2.1", "user": "p4"},
+        "physical_switch": [{
+            "name": "tor-switch", "host": "192.0.2.2", "user": "p4",
+            "logical_tor": logical_tors,
+        }],
+    }
+
+
+def _logical_tor(tor_id, pipe_id, nb_link=1):
+    return {
+        "tor_id": tor_id, "pipe_id": pipe_id,
+        "tor_ocs_port_pairs": [[f"{7 + 8 * tor_id}/{i}"] * 2 for i in range(nb_link)],
+    }
+
+
+def _tofino_backend(run_dir, config, nb_node=4, nb_link=1, **kwargs):
+    from openoptics.backends.tofino.backend import TofinoBackend
+    backend = TofinoBackend()
+    backend._load_config = lambda config_file: config
+    backend.setup(
+        nb_node=nb_node, nb_host_per_tor=1, nb_link=nb_link, nb_time_slices=2,
+        time_slice_duration_us=50, guardband_us=25_000, calendar_queue_mode=0,
+        run_dir=run_dir, **kwargs,
+    )
+    return backend
+
+
+class TestTofinoConfigCheck(unittest.TestCase):
+
+    def test_default_guardband_is_accepted(self):
+        # BaseNetwork's default guardband_us (25 ms) is far above a Tofino time
+        # slice. The backend does not use it, so it must not reject it.
+        with tempfile.TemporaryDirectory() as tmp:
+            _tofino_backend(tmp, _tofino_config([_logical_tor(i, i) for i in range(4)]))
+
+    def test_layout_problems_are_reported_together(self):
+        from openoptics.backends.tofino.backend import ConfigurationError
+        tors = [_logical_tor(0, 1), _logical_tor(1, 1), _logical_tor(5, 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigurationError) as ctx:
+                _tofino_backend(tmp, _tofino_config(tors), nb_node=2, nb_link=2)
+        message = str(ctx.exception)
+        self.assertIn("both use pipe_id 1", message)
+        self.assertIn("tor_id=5", message)
+        self.assertIn("nb_node=2", message)
+        self.assertIn("has 1 tor_ocs_port_pairs", message)
+
+
+class TestTofinoDeployTrigger(unittest.TestCase):
+
+    def setUp(self):
+        from unittest.mock import MagicMock
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.run_dir = self._tmp.name
+        self.backend = _tofino_backend(
+            self.run_dir, _tofino_config([_logical_tor(i, i) for i in range(4)]))
+        self.backend._deployer = MagicMock()
+
+    def tor_json(self, tor_id):
+        path = os.path.join(self.run_dir, "openoptics-tor", f"tor_entries_tor{tor_id}.json")
+        with open(path) as f:
+            return json.load(f)
+
+    def test_tors_without_entries_are_deployed_at_the_end_of_a_routing(self):
+        self.backend.load_table("tor0", [_vlb_entry()])
+        self.backend._deployer.deploy_tors.assert_not_called()
+
+        self.backend.finish_routing()
+
+        self.backend._deployer.deploy_tors.assert_called_once()
+        self.assertEqual(len(self.tor_json(0)["source_routing_entries"]), 1)
+        for tor_id in (1, 2, 3):
+            self.assertEqual(self.tor_json(tor_id)["source_routing_entries"], [])
+
+    def test_finish_routing_does_not_deploy_twice(self):
+        for tor_id in range(4):
+            self.backend.load_table(f"tor{tor_id}", [_vlb_entry()])
+        self.backend._deployer.deploy_tors.assert_called_once()
+        self.backend.finish_routing()
+        self.backend._deployer.deploy_tors.assert_called_once()
+
+    def test_entries_beyond_the_p4_table_size_are_refused_before_deploying(self):
+        size = self.backend._p4_table_size(
+            "openoptics-tor/p4src/routing.p4", "time_flow_table_source")
+        self.assertIsNotNone(size)
+        self.backend.load_table("tor0", [_vlb_entry(ts) for ts in range(size + 1)])
+        with self.assertRaisesRegex(ValueError, "time_flow_table_source, which holds %d" % size):
+            self.backend.finish_routing()
+        self.backend._deployer.deploy_tors.assert_not_called()
+
+
+class TestTofinoSetupScript(unittest.TestCase):
+    """A setup script that did not reach its last line is a failed deployment."""
+
+    DONE = "[OpenOptics] Setup complete"
+
+    def run_setup(self, output=None, error=None):
+        from unittest.mock import MagicMock
+        from openoptics.backends.tofino.deploy import TofinoDeployer
+        ssh = MagicMock()
+        if error is not None:
+            ssh.exec_command.side_effect = error
+        else:
+            stdout = MagicMock()
+            stdout.read.return_value = output.encode()
+            stdout.channel.recv_exit_status.return_value = 0
+            ssh.exec_command.return_value = (MagicMock(), stdout, MagicMock())
+        with tempfile.TemporaryDirectory() as tmp:
+            TofinoDeployer({}, tofino_repo=tmp)._run_setup_via_bfshell(
+                ssh, role="tor", remote_workdir="/tmp/openoptics",
+                subdir="openoptics-tor", setup_script="setup_tor.py",
+                done_marker=self.DONE,
+            )
+
+    def test_complete_output_passes(self):
+        self.run_setup("[OpenOptics] Loaded 24 per-hop entries\n%s on sw (tors: [0])\n" % self.DONE)
+
+    def test_script_that_stopped_half_way_raises(self):
+        output = "[OpenOptics] Loaded 24 per-hop entries\nTraceback (most recent call last):\nKeyError: 3\n"
+        with self.assertRaisesRegex(RuntimeError, "did not finish") as ctx:
+            self.run_setup(output)
+        self.assertIn("KeyError: 3", str(ctx.exception))
+
+    def test_ssh_failure_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "could not be run"):
+            self.run_setup(error=OSError("channel closed"))
 
 
 if __name__ == "__main__":

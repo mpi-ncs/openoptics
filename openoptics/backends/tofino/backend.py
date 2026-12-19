@@ -219,12 +219,9 @@ class TofinoBackend(BackendBase):
         self._config = self._load_config(config_file)
         config = self._config
 
-        # Pre-flight: surface placeholder sentinels and broken timing as one
-        # actionable error before paramiko / deploy code paths fire.
-        self._validate_config(
-            guardband_us=int(guardband_us),
-            time_slice_duration_us=int(time_slice_duration_us),
-        )
+        # Pre-flight: surface placeholder sentinels and a layout that does not
+        # fit the network as one actionable error before any SSH connection.
+        self._validate_config(nb_node=nb_node, nb_link=nb_link)
 
         # Map each logical ToR to a Tofino pipeline (0–3) on its physical switch.
         # Each physical switch has 4 pipelines, so at most 4 ToRs per switch.
@@ -384,6 +381,19 @@ class TofinoBackend(BackendBase):
         else:
             logger.warning("load_table: unknown switch '%s', skipping.", switch_name)
         return True
+
+    def finish_routing(self) -> None:
+        """Deploy the ToRs now, also when some of them have no routing entries.
+
+        ``load_table`` deploys as soon as every ToR has entries. A routing that
+        leaves a ToR without any (it is no source in any path) would otherwise
+        never be deployed.
+        """
+        if self._tors_deployed:
+            return
+        for tor_id in range(self._nb_node):
+            self._pending_tor_entries.setdefault(tor_id, [])
+        self._deploy_tors_with_entries()
 
     def clear_table(
         self,
@@ -748,6 +758,10 @@ class TofinoBackend(BackendBase):
 
         # Generate JSON from TableEntry objects
         ocs_json = self._gen_ocs_json(entries)
+        self._check_table_fits(
+            "The OCS", "emulated-ocs/p4src/ocs.p4", "ocs_table",
+            len(ocs_json["entries"]),
+        )
         json_path = self._run_dir / "emulated-ocs" / "ocs_entries.json"
         with open(json_path, "w") as f:
             json.dump(ocs_json, f, indent=2)
@@ -813,6 +827,41 @@ class TofinoBackend(BackendBase):
             })
         return {"entries": json_entries}
 
+    # ── Table capacity ────────────────────────────────────────────────────
+
+    # Key in tor_entries_tor{N}.json → P4 table that setup_tor.py loads it into.
+    _TOR_JSON_TABLES = {
+        "per_hop_routing_entries": "time_flow_table_per_hop",
+        "source_routing_entries": "time_flow_table_source",
+        "node_to_port_slice_entries": "cal_port_slice_to_node",
+    }
+
+    def _p4_table_size(self, p4_file: str, table: str) -> Optional[int]:
+        """``size`` of *table* as declared in *p4_file*, or None if not found."""
+        try:
+            source = (self._tofino_repo / p4_file).read_text()
+        except OSError:
+            return None
+        match = re.search(
+            r"\btable\s+%s\s*\{.*?\bsize\s*=\s*(\d+)\s*;" % re.escape(table),
+            source, re.DOTALL,
+        )
+        return int(match.group(1)) if match else None
+
+    def _check_table_fits(self, owner: str, p4_file: str, table: str, count: int) -> None:
+        """Refuse a deployment whose entries overflow a P4 table.
+
+        Checked before anything is uploaded: on the switch the overflow only
+        shows as a setup script that stops half-way.
+        """
+        size = self._p4_table_size(p4_file, table)
+        if size is not None and count > size:
+            raise ValueError(
+                f"{owner} needs {count} entries in {table}, which holds {size} "
+                f"({p4_file}). Use fewer time slices or nodes, or raise the "
+                f"table size in the P4 program."
+            )
+
     # ── ToR deployment ────────────────────────────────────────────────────
 
     def _deploy_tors_with_entries(self) -> None:
@@ -829,6 +878,11 @@ class TofinoBackend(BackendBase):
         for tor_id, entries in self._pending_tor_entries.items():
             pipe_id = self._tor_pipe_ids.get(tor_id, tor_id % 4)
             tor_json = self._gen_tor_json(tor_id, pipe_id, entries)
+            for key, table in self._TOR_JSON_TABLES.items():
+                self._check_table_fits(
+                    f"ToR {tor_id}", "openoptics-tor/p4src/routing.p4", table,
+                    len(tor_json[key]),
+                )
 
             json_path = self._run_dir / "openoptics-tor" / f"tor_entries_tor{tor_id}.json"
             with open(json_path, "w") as f:
@@ -1199,30 +1253,17 @@ class TofinoBackend(BackendBase):
             return True
         return h in cls._HOST_PLACEHOLDERS
 
-    def _validate_config(
-        self,
-        *,
-        guardband_us: int,
-        time_slice_duration_us: int,
-    ) -> None:
-        """Fail fast on placeholder configs and overhead that nulls every slice.
+    def _validate_config(self, *, nb_node: int, nb_link: int) -> None:
+        """Fail fast on placeholder configs and layouts that do not fit the network.
 
         Collects all problems into one ConfigurationError so the user sees the
         full edit-list at once rather than fixing them one paramiko traceback
         at a time.
+
+        ``guardband_us`` is not checked: on Tofino the guardband is a time
+        slice of the schedule (see ``gen_schedule``), not a duration.
         """
         issues: List[str] = []
-
-        # Timing — guardband consuming the entire slice leaves zero room for
-        # payload, which previously produced a misleading RuntimeWarning
-        # followed by a deploy crash deeper in the stack.
-        if guardband_us >= time_slice_duration_us:
-            issues.append(
-                f"timing: guardband_us ({guardband_us}) >= "
-                f"time_slice_duration_us ({time_slice_duration_us}); no payload "
-                f"can cross the OCS. Lower guardband_us or raise "
-                f"time_slice_duration_us when constructing BaseNetwork."
-            )
 
         cfg = self._config or {}
 
@@ -1257,10 +1298,39 @@ class TofinoBackend(BackendBase):
                     f"({ps.get('host', '')!r}); set it to the ToR switch's "
                     f"IP/hostname."
                 )
+            pipe_to_tor: Dict[int, int] = {}
             for tor_cfg in ps.get("logical_tor", []) or []:
+                tid = tor_cfg.get("tor_id", "?")
+                if isinstance(tid, int) and not 0 <= tid < nb_node:
+                    issues.append(
+                        f"logical_tor tor_id={tid} on '{name}' is outside the "
+                        f"network (nb_node={nb_node}); use tor_ids 0.."
+                        f"{nb_node - 1} or raise nb_node."
+                    )
+                pipe = tor_cfg.get("pipe_id")
+                if pipe is not None:
+                    if pipe in pipe_to_tor:
+                        issues.append(
+                            f"logical_tor tor_id={tid} and tor_id="
+                            f"{pipe_to_tor[pipe]} on '{name}' both use pipe_id "
+                            f"{pipe}; each pipe hosts one logical ToR."
+                        )
+                    pipe_to_tor.setdefault(pipe, tid)
+                pairs = tor_cfg.get("tor_ocs_port_pairs")
+                if pairs is not None and len(pairs) < nb_link:
+                    issues.append(
+                        f"logical_tor tor_id={tid} has {len(pairs)} "
+                        f"tor_ocs_port_pairs but the network has nb_link="
+                        f"{nb_link}; add the missing uplinks or lower nb_link."
+                    )
+                elif pairs is not None and len(pairs) > nb_link:
+                    logger.warning(
+                        "logical_tor tor_id=%s has %d tor_ocs_port_pairs but "
+                        "nb_link=%d; only the first %d are used.",
+                        tid, len(pairs), nb_link, nb_link,
+                    )
                 mgmt = tor_cfg.get("server_mgmt_ip", "")
                 if mgmt and self._MGMT_IP_RE.fullmatch(mgmt.strip()):
-                    tid = tor_cfg.get("tor_id", "?")
                     issues.append(
                         f"logical_tor tor_id={tid} has placeholder "
                         f"server_mgmt_ip ({mgmt!r}); set it or remove the "
