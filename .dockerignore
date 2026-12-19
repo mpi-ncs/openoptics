@@ -1,0 +1,65 @@
+# Docker build context for the OpenOptics image.
+#
+# `docker build` sends the whole directory to the builder, whatever .gitignore
+# says, and a file copied into any layer stays downloadable even if a later
+# step deletes it. So this is an allowlist: nothing enters the context unless
+# it is named below.
+
+*
+
+!openoptics
+!examples
+!tutorials
+!tests
+!pyproject.toml
+!README.md
+!LICENSE.md
+
+# Inside the allowed directories, keep these out. The last matching rule wins,
+# so they must stay below the allowlist.
+
+# Private testbed configs: hostnames, IPs, MACs.
+**/*.local.toml
+**/openoptics-tofino.toml
+
+# Written by the Tofino backend at deploy time, with the same testbed details.
+**/openoptics_config.json
+**/*_entries*.json
+**/schedule.txt
+openoptics/backends/tofino/emulated-ocs/ocs
+openoptics/backends/tofino/openoptics-tor/openoptics_tor
+
+# Tool and VCS state, wherever a copy might sit.
+**/.git
+**/.claude
+**/.codex
+**/CLAUDE.md
+**/.openoptics
+
+# Credentials and keys, should one ever land here.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/id_rsa*
+**/id_ed25519*
+**/.pypirc
+**/.netrc
+
+# Core dumps, caches and run output.
+**/core
+**/core.*
+**/*.core
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+**/*.so
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.log
+**/*.pcap
+**/graph_slices*.png
+openoptics/dashboard/media
+examples/*.csv
+examples/*.json
+examples/*.pdf

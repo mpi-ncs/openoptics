@@ -211,7 +211,8 @@ The table lists the parameters most relevant to a Tofino run — see
 | `skip_deploy` | bool | Tofino | `True` to reuse already-running switches |
 | `build_p4` | bool | Tofino | Override `[sde].build_p4` |
 | `remote_workdir` | str | Tofino | Working dir on switches (default `/tmp/openoptics`) |
-| `tofino_repo` | str | Tofino | Override of the deployment package path on the switch |
+| `tofino_repo` | str | Tofino | Local directory with the `emulated-ocs/` and `openoptics-tor/` sources (default: the installed package) |
+| `run_dir` | str | Tofino | Local directory for the files generated per deployment (default `$OPENOPTICS_STATE_DIR/tofino`, i.e. `~/.openoptics/tofino`) |
 
 ---
 
@@ -239,7 +240,9 @@ The table lists the parameters most relevant to a Tofino run — see
    is a no-op — the remote setup script wipes state on startup.
 3. Once all ToR tables and the OCS table are ready, the backend writes the JSON
    config files (`openoptics_config.json`, `ocs_entries.json`,
-   `tor_entries_tor{N}.json`) and invokes the deployer.
+   `tor_entries_tor{N}.json`) to `run_dir` and invokes the deployer, which
+   uploads the sources and then these files on top of them. They contain
+   your testbed's addresses, so they are kept out of the package directory.
 4. `TofinoDeployer` runs per-switch deployment in parallel
    (`ThreadPoolExecutor`):
    - SSH through the jump host (`direct-tcpip` channel; password fallback if

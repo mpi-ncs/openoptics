@@ -79,7 +79,7 @@ for attempt in range(30):
 
 print()
 print("=== Ping: ToR 0 -> ToR 1 ===")
-dst_ip = net._backend._tor_to_ip.get(1, "10.29.2.12")
+dst_ip = net._backend._tor_to_ip[1]  # host_ip of ToR 1 in the config file
 try:
     out = net._backend.server_exec(0, "ping -c 5 -W 2 %s 2>&1" % dst_ip)
     print(out)
@@ -87,7 +87,7 @@ except Exception as e:
     print("Error: %s" % e)
 
 print("=== Ping: ToR 1 -> ToR 0 ===")
-src_ip = net._backend._tor_to_ip.get(0, "10.29.2.13")
+src_ip = net._backend._tor_to_ip[0]  # host_ip of ToR 0 in the config file
 try:
     out = net._backend.server_exec(1, "ping -c 5 -W 2 %s 2>&1" % src_ip)
     print(out)

@@ -1,4 +1,6 @@
-ARG PARENT_VERSION=latest
+# Pinned: p4lang/p4c:latest moved to a newer Ubuntu, which lacks the 20.04
+# packages (clang-8, boost 1.71) installed below.
+ARG PARENT_VERSION=1.2.5.12
 FROM p4lang/p4c:${PARENT_VERSION}
 LABEL maintainer="P4 Developers <p4-dev@lists.p4.org>"
 
@@ -64,7 +66,8 @@ RUN pip install --no-cache-dir paramiko
 RUN rm -rf /usr/local/bin/thrift /usr/local/include/thrift /usr/local/include/bm/ /usr/local/bin/bm_CLI /usr/local/bin/bm_nanomsg_events /usr/local/bin/bm_p4dbg  
 
 WORKDIR /
-RUN wget https://dlcdn.apache.org/thrift/0.22.0/thrift-0.22.0.tar.gz
+# archive.apache.org keeps every release; dlcdn.apache.org only the current one.
+RUN wget https://archive.apache.org/dist/thrift/0.22.0/thrift-0.22.0.tar.gz
 RUN tar -xvf thrift-0.22.0.tar.gz
 WORKDIR thrift-0.22.0
 RUN ./bootstrap.sh
