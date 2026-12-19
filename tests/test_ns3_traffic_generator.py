@@ -1,5 +1,6 @@
 import os
 import unittest
+import warnings
 from unittest.mock import patch
 
 from openoptics.backends.ns3.traffic import (
@@ -160,6 +161,70 @@ class UdpTrafficGeneratorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gen.flow(0, 1, rate="1bananas")
 
+    def test_udp_client_packet_size_limits(self):
+        """ns-3's UdpClient aborts the process outside 12..65507 bytes."""
+        gen = UdpTrafficGenerator(RecordingBackend())
+        for bad in (1, 11, 65508):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "packet_size_bytes"):
+                    gen.flow(0, 1, packet_size_bytes=bad)
+        gen.flow(0, 1, packet_size_bytes=12)
+        gen.echo(0, 1, packet_size_bytes=1)
+
+    def _stop_warnings(self, add_flow, simulation_stop_s=1.0):
+        gen = UdpTrafficGenerator(RecordingBackend(simulation_stop_s=simulation_stop_s))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            add_flow(gen)
+        return [str(w.message) for w in caught
+                if issubclass(w.category, RuntimeWarning)]
+
+    def test_flow_that_cannot_finish_before_the_stop_warns(self):
+        # 977 packets every 0.8192 ms need 0.8 s.
+        got = self._stop_warnings(lambda g: g.flow(
+            0, 1, rate="10Mbps", size_bytes=1_000_000, start_s=0.05,
+            duration_s=0.75, name="big"))
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("'big'", got[0])
+        self.assertIn("h0 -> h1", got[0])
+        self.assertIn("916 of 977", got[0])
+        self.assertIn("stop_s", got[0])
+
+        # The flow's own window is long enough, but the run is not.
+        got = self._stop_warnings(lambda g: g.flow(
+            0, 1, num_packets=122, interval_s=0.01), simulation_stop_s=0.3)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("25 of 122", got[0])
+        self.assertIn("simulation_stop_s", got[0])
+
+        got = self._stop_warnings(lambda g: g.onoff(
+            0, 1, rate="1Mbps", size_bytes=1_000_000, duration_s=0.5))
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("cannot send", got[0])
+
+    def test_flow_that_starts_after_the_stop_warns(self):
+        for add_flow in (
+                lambda g: g.flow(0, 1, start_s=2.0, num_packets=3),
+                lambda g: g.echo(0, 1, start_s=1.0, num_packets=3),
+                lambda g: g.onoff(0, 1, start_s=2.0, duration_s=1.0)):
+            got = self._stop_warnings(add_flow)
+            self.assertEqual(len(got), 1, got)
+            self.assertIn("never start", got[0])
+        tcp = TcpTrafficGenerator(RecordingBackend(simulation_stop_s=1.0))
+        with self.assertWarnsRegex(RuntimeWarning, "never start"):
+            tcp.bulk(0, 1, start_s=1.5, duration_s=1.0)
+
+    def test_flow_that_fits_does_not_warn(self):
+        for add_flow in (
+                lambda g: g.flow(0, 1, rate="10Mbps", size_bytes=1_000_000),
+                lambda g: g.flow(0, 1, rate="8Mbps", duration_s=0.5),
+                lambda g: g.flow(0, 1, num_packets=5, interval_s=0.1),
+                lambda g: g.flow(0, 1),
+                lambda g: g.echo(0, 1, num_packets=20, interval_s=0.03),
+                lambda g: g.onoff(0, 1, size_bytes=100_000, duration_s=0.5),
+                lambda g: g.onoff(0, 1, rate="1Mbps")):
+            self.assertEqual(self._stop_warnings(add_flow), [])
+
     def test_udp_size_bytes_derives_packet_count(self):
         backend = RecordingBackend()
 
@@ -294,6 +359,7 @@ class TrafficGeneratorNs3EndToEndTests(unittest.TestCase):
         if ns3_available():
             from ns import ns
             ns.Simulator.Destroy()
+            ns.Ipv4AddressGenerator.Reset()
 
     def test_one_way_udp_builder_delivers_without_echo_reply(self):
         from openoptics import OpticalRouting, OpticalTopo, Toolbox
@@ -382,6 +448,85 @@ class TrafficGeneratorNs3EndToEndTests(unittest.TestCase):
         finally:
             os.environ.pop("OPENOPTICS_NS3_NO_REPORT", None)
             os.environ.pop("OPENOPTICS_NS3_NO_PAUSE", None)
+
+    def _net(self, **kw):
+        from openoptics import OpticalRouting, OpticalTopo, Toolbox
+
+        env = patch.dict(os.environ, {"OPENOPTICS_NS3_NO_PAUSE": "1",
+                                      "OPENOPTICS_NS3_NO_REPORT": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        kw.setdefault("simulation_stop_s", 0.3)
+        net = Toolbox.BaseNetwork(
+            name="traffic", backend="ns3", nb_node=4,
+            time_slice_duration_us=1_000, guardband_ms=0,
+            use_webserver=False, **kw)
+        net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
+        net.deploy_routing(OpticalRouting.routing_direct(net.get_topo()),
+                           routing_mode="Per-hop")
+        return net
+
+    def test_fct_is_only_reported_for_flows_that_completed(self):
+        net = self._net()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            cut_tcp, done_tcp = (
+                net.tcp_traffic()
+                .bulk(0, 1, size_bytes=50_000_000)
+                .bulk(2, 3, size_bytes=20_000)
+                .install())
+            done_udp, cut_udp, open_udp, done_onoff = (
+                net.udp_traffic()
+                .flow(1, 2, num_packets=5, interval_s=0.01)
+                .flow(1, 3, num_packets=100, interval_s=0.01)
+                .onoff(3, 0, rate="1Mbps")
+                .onoff(3, 1, rate="1Mbps", size_bytes=4_096)
+                .install())
+        net.start()
+
+        for flow, size in ((done_tcp, 20_000), (done_udp, 5 * 1024),
+                           (done_onoff, 4_096)):
+            stats = flow.stats()
+            self.assertEqual(stats.size_bytes, size)
+            self.assertIs(stats.completed, True)
+            self.assertGreater(stats.fct_s, 0.0)
+            self.assertEqual(stats.fct_s, stats.elapsed_s)
+        for flow, size in ((cut_tcp, 50_000_000), (cut_udp, 100 * 1024)):
+            stats = flow.stats()
+            self.assertGreater(stats.rx_packets, 0)
+            self.assertEqual(stats.size_bytes, size)
+            self.assertIs(stats.completed, False)
+            self.assertIsNone(stats.fct_s)
+            self.assertGreater(stats.elapsed_s, 0.0)
+        # No size was asked for, so there is nothing to complete.
+        stats = open_udp.stats()
+        self.assertIsNone(stats.size_bytes)
+        self.assertIsNone(stats.completed)
+        self.assertIsNone(stats.fct_s)
+
+    def test_two_flows_cannot_listen_on_the_same_port(self):
+        """The second bind used to abort the process inside ns-3."""
+        net = self._net()
+        net.udp_traffic().flow(0, 1, port=5000).install()
+        net.udp_traffic().flow(0, 2, port=5000).install()    # another host
+        net.tcp_traffic().bulk(0, 1, port=5000).install()    # another protocol
+        for builder in (net.udp_traffic().flow(2, 1, port=5000),
+                        net.udp_traffic().echo(2, 1, port=5000),
+                        net.udp_traffic().onoff(2, 1, port=5000),
+                        net.tcp_traffic().onoff(2, 1, port=5000)):
+            with self.assertRaisesRegex(ValueError, "port 5000"):
+                builder.install()
+        with self.assertRaisesRegex(ValueError, "port"):
+            net.udp_traffic().flow(0, 1, port=70_000).install()
+        net.stop_network()
+
+    def test_running_out_of_ports_is_an_error(self):
+        net = self._net()
+        net._backend._next_traffic_port = 65_535
+        net.udp_traffic().flow(0, 1).install()
+        with self.assertRaisesRegex(RuntimeError, "port"):
+            net.udp_traffic().flow(0, 2).install()
+        net.stop_network()
 
     def test_get_flow_stats_disambiguates_concurrent_flows(self):
         """With multiple flows sharing a destination, each
