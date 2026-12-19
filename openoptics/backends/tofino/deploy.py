@@ -119,13 +119,16 @@ class TofinoDeployer:
 
         # Wait for BFRt, run setup script via bfshell over SSH, fetch log
         self._wait_for_bfrt(ssh, host, self._bfrt_port, self._bfrt_timeout)
-        self._run_setup_via_bfshell(
-            ssh, role="ocs",
-            remote_workdir=remote_workdir,
-            subdir="emulated-ocs",
-            setup_script="setup_ocs.py",
-        )
-        self._fetch_remote_log(ssh, "ocs")
+        try:
+            self._run_setup_via_bfshell(
+                ssh, role="ocs",
+                remote_workdir=remote_workdir,
+                subdir="emulated-ocs",
+                setup_script="setup_ocs.py",
+                done_marker="[OpenOptics] OCS setup complete",
+            )
+        finally:
+            self._fetch_remote_log(ssh, "ocs")
         addr = f"{host}:{self._bfrt_port}"
         logger.info("OCS ready at %s", addr)
         return addr
@@ -209,13 +212,16 @@ class TofinoDeployer:
 
         # Wait for BFRt, run setup script via bfshell over SSH, fetch log
         self._wait_for_bfrt(ssh, host, self._bfrt_port, self._bfrt_timeout)
-        self._run_setup_via_bfshell(
-            ssh, role="tor",
-            remote_workdir=remote_workdir,
-            subdir="openoptics-tor",
-            setup_script="setup_tor.py",
-        )
-        self._fetch_remote_log(ssh, "tor", tag=sw_key)
+        try:
+            self._run_setup_via_bfshell(
+                ssh, role="tor",
+                remote_workdir=remote_workdir,
+                subdir="openoptics-tor",
+                setup_script="setup_tor.py",
+                done_marker="[OpenOptics] Setup complete",
+            )
+        finally:
+            self._fetch_remote_log(ssh, "tor", tag=sw_key)
         addr = f"{host}:{self._bfrt_port}"
         logger.info("ToR switch ready at %s", addr)
         return sw_key, addr
@@ -671,9 +677,16 @@ class TofinoDeployer:
         remote_workdir: str,
         subdir: str,
         setup_script: str,
+        done_marker: str,
         timeout: int = 120,
     ) -> None:
         """Run a setup script on the remote switch via bfshell over SSH.
+
+        The script succeeded only if it printed *done_marker*, its last line:
+        bfshell exits with 0 also when the script raised half-way.
+
+        Raises:
+            RuntimeError: the marker is missing, or bfshell could not be run.
 
         All configuration (SLICE_DURATION, ARCH, PORT_NUM, etc.) is read
         from ``openoptics_config.json`` by the setup script itself — no
@@ -696,26 +709,32 @@ class TofinoDeployer:
             _, stdout, stderr = ssh.exec_command(cmd, timeout=timeout)
             output = stdout.read().decode()
             exit_code = stdout.channel.recv_exit_status()
-
-            # Append bfshell output to the remote log file for diagnostics
-            append_cmd = f"cat >> /tmp/openoptics_{role}.log << 'BFSHELL_EOF'\n{output}\nBFSHELL_EOF"
-            ssh.exec_command(append_cmd)
-
-            if "[OpenOptics] Loaded" in output or "[OpenOptics] Setup complete" in output or "[OpenOptics] OCS setup complete" in output:
-                for line in output.splitlines():
-                    if "[OpenOptics]" in line:
-                        logger.info("%s: %s", role.upper(), line.strip())
-            else:
-                last_lines = "\n".join(output.strip().splitlines()[-10:])
-                raise RuntimeError(
-                    f"{role.upper()} setup script failed (exit {exit_code}).\n"
-                    f"The [OpenOptics] marker was not found in bfshell output.\n"
-                    f"This usually means a stale bfshell/bf_switchd process is "
-                    f"holding the Python shell lock. Kill it on the switch and retry.\n"
-                    f"Last output:\n{last_lines}"
-                )
         except Exception as exc:
-            logger.error("%s setup via bfshell failed: %s", role.upper(), exc)
+            raise RuntimeError(
+                f"{role.upper()} setup script {setup_script} could not be run "
+                f"via bfshell: {exc}"
+            ) from exc
+
+        # Append bfshell output to the remote log file for diagnostics
+        append_cmd = f"cat >> /tmp/openoptics_{role}.log << 'BFSHELL_EOF'\n{output}\nBFSHELL_EOF"
+        ssh.exec_command(append_cmd)
+
+        for line in output.splitlines():
+            if "[OpenOptics]" in line:
+                logger.info("%s: %s", role.upper(), line.strip())
+
+        if done_marker not in output:
+            last_lines = "\n".join(output.strip().splitlines()[-10:])
+            raise RuntimeError(
+                f"{role.upper()} setup script {setup_script} did not finish "
+                f"(bfshell exit {exit_code}): '{done_marker}' is missing from "
+                f"its output.\n"
+                f"If the output below shows no error from the script, a stale "
+                f"bfshell/bf_switchd process may hold the Python shell lock: "
+                f"kill it on the switch and retry.\n"
+                f"Full log on the switch: /tmp/openoptics_{role}.log\n"
+                f"Last output:\n{last_lines}"
+            )
 
     def _fetch_remote_log(self, ssh, role: str, local_dir: str = "/tmp", tag: str = "") -> None:
         """Download the remote switch log to a local file via SFTP."""

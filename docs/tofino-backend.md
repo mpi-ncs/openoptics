@@ -198,8 +198,10 @@ parameters are only accepted when `backend="Tofino"` (they flow through
 `**backend_kwargs` and are validated against `TofinoBackend.accepted_kwargs()`).
 The table lists the parameters most relevant to a Tofino run — see
 `BaseNetwork.__init__` for the full common set (e.g. `nb_host_per_tor`,
-`arch_mode`, `guardband_ms`, `use_webserver`, `ocs_tor_link_bw_gbps`,
-`tor_host_link_bw_gbps`).
+`arch_mode`, `use_webserver`, `ocs_tor_link_bw_gbps`,
+`tor_host_link_bw_gbps`). `guardband_us` / `guardband_ms` have no effect on
+Tofino: the guardband is a time slice of the schedule (`guardband=True` in the
+topology generators).
 
 | Parameter | Type | Scope | Description |
 |---|---|---|---|
@@ -234,11 +236,17 @@ The table lists the parameters most relevant to a Tofino run — see
 
 1. `BaseNetwork(backend="Tofino")` → `TofinoBackend.setup()` parses the TOML,
    builds the `logical_tor ↔ pipe` map and the `ip_to_tor` table, and creates a
-   `TofinoDeployer`. **No SSH yet.**
+   `TofinoDeployer`. **No SSH yet.** The config is checked here, and all
+   problems are reported in one `ConfigurationError`: template values left in,
+   a `tor_id` outside `0..nb_node-1`, two logical ToRs on one pipe, fewer
+   `tor_ocs_port_pairs` than `nb_link`.
 2. `deploy_topo(circuits)` and `deploy_routing(paths, …)` call `load_table()`
    for each switch. The backend accumulates entries per switch; `clear_table()`
    is a no-op — the remote setup script wipes state on startup.
-3. Once all ToR tables and the OCS table are ready, the backend writes the JSON
+3. `deploy_topo` deploys the OCS; the ToRs are deployed at the end of
+   `deploy_routing` (ToRs that are no source in any path get empty tables),
+   or earlier, as soon as every ToR has entries. The backend refuses entries
+   that exceed the size of their P4 table. It then writes the JSON
    config files (`openoptics_config.json`, `ocs_entries.json`,
    `tor_entries_tor{N}.json`) to `run_dir` and invokes the deployer, which
    uploads the sources and then these files on top of them. They contain
@@ -256,7 +264,10 @@ The table lists the parameters most relevant to a Tofino run — see
      `startup_timeout`).
    - Run `bfshell -b setup_{ocs,tor}.py` over SSH. The setup script reads
      `openoptics_config.json`, resolves front-panel cages to `dev_port`,
-     populates tables, and configures port speeds and FEC.
+     populates tables, and configures port speeds and FEC. A script that
+     does not reach its last line (`... setup complete`) fails the deployment
+     with a `RuntimeError` that carries the end of its output; the full log
+     stays on the switch in `/tmp/openoptics_{ocs,tor}.log`.
 5. `net.start()` opens the interactive CLI. `net.stop()` SSHs back to each
    switch and runs `pkill -9 -x openoptics_tor ocs bfshell bf_switchd`.
 

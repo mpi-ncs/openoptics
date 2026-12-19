@@ -728,4 +728,5 @@ class BaseNetwork:
 
         for src, entries in entry_dict.items():
             self.add_time_flow_entry(src, entries, routing_mode=routing_mode)
+        self._backend.finish_routing()
         return True
