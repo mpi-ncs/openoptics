@@ -93,9 +93,12 @@ an algorithmic one.
 
 ### 1.7 Guardband slices are required
 
-`setup_util.find_pause_slice()` walks the schedule looking for a guardband slot.
-Schedules without one fail with `-1 is not in list`. Generate with
-`OpticalTopo.opera(..., guardband=True)` (same for `shale`).
+`setup_util.find_connection_windows()` splits each port's schedule into
+connection windows that end at a guardband slot. The backend checks this before
+deploying: a schedule with no guardband on some port raises `ValueError`
+(`Tofino backend requires guardband time slices ...`). Generate with
+`OpticalTopo.opera(..., guardband=True)` (same for `shale`), or add them with
+`OpticalTopo.add_guardband(circuits)`.
 
 ### 1.8 `bfshell` single-instance lock
 
@@ -128,9 +131,6 @@ Useful starting points:
 
 ## 2. Known gaps
 
-- **End-to-end live test** (`tests/live_2tor_test.py`) — a reusable script that
-  deploys, brings up server NICs, and pings between servers — is planned but
-  not yet in the repo.
 - **Rank table refactor**: `tb_compute_p{i}_rank` is currently next-hop-keyed.
   Migrating to `send_slice`-keyed is cleaner and fixes rank for random VLB, but
   the current code works at 100 % so the refactor is deferred.
