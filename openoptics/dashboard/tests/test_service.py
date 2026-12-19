@@ -1,6 +1,7 @@
 # Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
 # License: Creative Commons NC BY SA 4.0
 """DashboardService lifecycle, without starting the web server."""
+import logging
 import sqlite3
 import struct
 import tempfile
@@ -76,9 +77,13 @@ class TestDashboardService(unittest.TestCase):
         with self.assertLogs("openoptics.dashboard.service", "WARNING") as logs:
             self.service.stop()
         self.assertIn("still busy", logs.output[0])
-        with self.assertNoLogs("openoptics.dashboard.collectors.base", "ERROR"):
+        # assertNoLogs needs Python 3.10: log one marker and expect nothing else.
+        base_logger = "openoptics.dashboard.collectors.base"
+        with self.assertLogs(base_logger, "ERROR") as errors:
+            logging.getLogger(base_logger).error("marker")
             release.set()
             thread.join(5)
+        self.assertEqual(len(errors.output), 1)
         self.assertFalse(thread.is_alive())
         self.assertEqual(self.rows(), 0)
 

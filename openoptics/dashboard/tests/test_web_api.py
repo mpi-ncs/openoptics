@@ -1,5 +1,6 @@
 # Copyright (c) Max-Planck-Gesellschaft zur Förderung der Wissenschaften e.V.
 # License: Creative Commons NC BY SA 4.0
+import logging
 import asyncio
 import tempfile
 import time
@@ -197,10 +198,14 @@ class TestWebAPI(unittest.TestCase):
 
     def test_websocket_refuses_a_non_integer_epoch_id(self):
         from starlette.websockets import WebSocketDisconnect
-        with self.assertNoLogs("openoptics.dashboard.web.websocket", "ERROR"):
+        # assertNoLogs needs Python 3.10: log one marker and expect nothing else.
+        ws_logger = "openoptics.dashboard.web.websocket"
+        with self.assertLogs(ws_logger, "ERROR") as errors:
+            logging.getLogger(ws_logger).error("marker")
             with self.assertRaises(WebSocketDisconnect) as refused:
                 with self.client.websocket_connect("/ws/live?epoch_id=abc"):
                     pass
+        self.assertEqual(len(errors.output), 1)
         self.assertEqual(refused.exception.code, 1008)
         self.assertEqual(len(self.broker._subscribers), 0)
 
