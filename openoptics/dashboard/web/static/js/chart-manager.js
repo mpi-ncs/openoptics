@@ -57,6 +57,14 @@ function sampleKey(metricType, device, labels) {
   return `${metricType}|${device}|${labelsKey(labels)}`;
 }
 
+// `timestep` is microseconds since the epoch began. Show it in the unit that
+// suits the axis range; `digits` is the precision in that unit.
+export function formatMicros(us, rangeUs, digits = 3) {
+  if (rangeUs >= 1e6) return `${parseFloat((us / 1e6).toFixed(digits))} s`;
+  if (rangeUs >= 1e3) return `${parseFloat((us / 1e3).toFixed(digits))} ms`;
+  return `${us} µs`;
+}
+
 function prettyLabels(labels) {
   if (!labels || Object.keys(labels).length === 0) return "";
   return Object.entries(labels).map(([k, v]) => `${k}=${v}`).join(", ");
@@ -223,7 +231,7 @@ export class ChartManager {
           x: {
             type: "linear",
             title: {
-              display: true, text: "timestep",
+              display: true, text: "time",
               color: CHART_COLORS.textMuted, font: axisTitleFont,
               padding: { top: 6 },
             },
@@ -232,6 +240,7 @@ export class ChartManager {
             ticks: {
               color: CHART_COLORS.textMuted, font: CHART_FONT,
               padding: 6, maxTicksLimit: 8,
+              callback(value) { return formatMicros(value, this.max); },
             },
           },
           y: {
@@ -279,6 +288,11 @@ export class ChartManager {
             usePointStyle: true,
             titleFont: { ...CHART_FONT, weight: "600" },
             bodyFont: CHART_FONT,
+            callbacks: {
+              title: items => items.length
+                ? formatMicros(items[0].parsed.x, items[0].chart.scales.x.max, 6)
+                : "",
+            },
           },
         },
       },
@@ -286,6 +300,23 @@ export class ChartManager {
   }
 
   pushSample(msg, maxPoints) {
+    this.pushSamples([msg], maxPoints);
+  }
+
+  // Append a batch (one collector tick) and redraw each touched chart once.
+  pushSamples(msgs, maxPoints) {
+    const touched = new Set();
+    for (const msg of msgs) {
+      const group = this._append(msg, maxPoints);
+      if (group) touched.add(group);
+    }
+    for (const group of touched) {
+      if (group.chart !== null) group.chart.update("none");
+    }
+  }
+
+  // Returns the chart group the sample went to, or undefined if dropped.
+  _append(msg, maxPoints) {
     const key = sampleKey(msg.metric_type, msg.device, msg.labels);
     let mapping = this.datasets.get(key);
     if (!mapping) {
@@ -304,7 +335,7 @@ export class ChartManager {
     const ds = group.datasets[mapping.datasetIndex];
     ds.data.push({ x: msg.timestep, y: msg.value });
     if (ds.data.length > maxPoints) ds.data.splice(0, ds.data.length - maxPoints);
-    if (group.chart !== null) group.chart.update("none");
+    return group;
   }
 
   // Attach a new (metric_type, device, labels) tuple without a full re-render.
@@ -350,10 +381,9 @@ export class ChartManager {
       sampleKey(msg.metric_type, msg.device, msg.labels),
       { chartKey, datasetIndex: idx },
     );
-    if (group.chart !== null) {
-      group.chart.data.datasets.push(newDs);
-      group.chart.update("none");
-    }
+    // `group.datasets` is the array the chart was created with, and Chart.js
+    // keeps it by reference: pushing to `chart.data.datasets` as well would
+    // add the series twice. The caller redraws.
     return true;
   }
 }

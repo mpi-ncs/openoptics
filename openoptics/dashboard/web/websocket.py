@@ -20,7 +20,7 @@ import anyio
 from fastapi import WebSocket, WebSocketDisconnect
 
 from ..broker import EventBroker
-from ..events import MetricSample, TopologyUpdate
+from ..events import MetricBatch, MetricSample, TopologyUpdate
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,16 @@ log = logging.getLogger(__name__)
 def _serialise(event) -> dict:
     if isinstance(event, MetricSample):
         return {"kind": "metric", **asdict(event)}
+    if isinstance(event, MetricBatch):
+        return {
+            "kind": "metrics",
+            "epoch_id": event.epoch_id,
+            "samples": [
+                {"metric_type": s.metric_type, "device": s.device,
+                 "labels": s.labels, "value": s.value, "timestep": s.timestep}
+                for s in event.samples
+            ],
+        }
     if isinstance(event, TopologyUpdate):
         return {"kind": "topology", **asdict(event)}
     return {"kind": "unknown"}
@@ -37,7 +47,12 @@ async def live_endpoint(websocket: WebSocket) -> None:
     broker: EventBroker = websocket.app.state.broker
 
     epoch_filter = websocket.query_params.get("epoch_id")
-    epoch_id = int(epoch_filter) if epoch_filter is not None else None
+    try:
+        epoch_id = int(epoch_filter) if epoch_filter is not None else None
+    except ValueError:
+        # Refused before accept: the client sees a failed handshake.
+        await websocket.close(code=1008, reason="epoch_id must be an integer")
+        return
 
     async def send_events(queue) -> None:
         while True:

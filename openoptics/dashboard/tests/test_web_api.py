@@ -15,7 +15,7 @@ except Exception:
 
 from openoptics.dashboard.broker import EventBroker
 from openoptics.dashboard.config import DashboardConfig
-from openoptics.dashboard.events import MetricSample, TopologyUpdate
+from openoptics.dashboard.events import MetricBatch, MetricSample, TopologyUpdate
 from openoptics.dashboard.storage.repository import Repository
 
 
@@ -130,6 +130,79 @@ class TestWebAPI(unittest.TestCase):
             self.assertEqual(msg["kind"], "metric")
             self.assertEqual(msg["value"], 42)
             self.assertEqual(msg["timestep"], 99)
+
+    def test_epoch_metrics_returns_the_most_recent_samples_up_to_limit(self):
+        epoch = self.repo.create_epoch("long")
+        self.repo.insert_samples([
+            MetricSample("queue_depth", "tor0", t, t, 0.0, epoch.id, {})
+            for t in range(10)])
+        url = f"/api/epochs/{epoch.id}/metrics"
+
+        r = self.client.get(url)
+        self.assertEqual(len(r.json()["queue_depth"][0]["series"]), 10)
+        self.assertEqual(r.headers["X-Samples-Truncated"], "false")
+
+        r = self.client.get(url, params={"limit": 3})
+        self.assertEqual(
+            r.json()["queue_depth"][0]["series"], [[7, 7.0], [8, 8.0], [9, 9.0]])
+        self.assertEqual(r.headers["X-Samples-Truncated"], "true")
+
+        r = self.client.get(url, params={"limit": 10})
+        self.assertEqual(r.headers["X-Samples-Truncated"], "false")
+
+        r = self.client.get(url, params={"since": 8})
+        self.assertEqual(r.json()["queue_depth"][0]["series"], [[8, 8.0], [9, 9.0]])
+
+        self.assertEqual(self.client.get(url, params={"limit": 0}).status_code, 422)
+
+    def test_epoch_metrics_never_returns_more_than_the_configured_cap(self):
+        epoch = self.repo.create_epoch("capped")
+        self.repo.insert_samples([
+            MetricSample("queue_depth", "tor0", t, t, 0.0, epoch.id, {})
+            for t in range(10)])
+        self.config.history_max_samples = 4
+        for params in ({}, {"limit": 1000}):
+            r = self.client.get(f"/api/epochs/{epoch.id}/metrics", params=params)
+            self.assertEqual(
+                [t for t, _ in r.json()["queue_depth"][0]["series"]], [6, 7, 8, 9])
+            self.assertEqual(r.headers["X-Samples-Truncated"], "true")
+
+    def test_page_loads_chart_js_from_the_package_not_a_cdn(self):
+        page = self.client.get("/").text
+        self.assertNotIn("cdn.", page)
+        self.assertNotIn("https://", page)
+        (src,) = [part.split('"')[0] for part in page.split('<script src="')[1:]
+                  if "chart" in part.split('"')[0]]
+        script = self.client.get(src)
+        self.assertEqual(script.status_code, 200)
+        self.assertIn("Chart.js v4.4.0", script.text[:200])
+        self.assertIn("MIT License", script.text[:200])
+
+    def test_websocket_sends_a_tick_as_one_message(self):
+        mine = self.epoch.id
+        samples = tuple(
+            MetricSample("queue_depth", "tor0", q, 123456, 0.0, mine, {"queue": q})
+            for q in range(1000))
+        with self.client.websocket_connect(f"/ws/live?epoch_id={mine}") as ws:
+            self._publish(
+                MetricBatch(mine + 1, samples[:1]),      # another epoch's tick
+                MetricBatch(mine, samples))
+            msg = ws.receive_json()
+        self.assertEqual(msg["kind"], "metrics")
+        self.assertEqual(msg["epoch_id"], mine)
+        self.assertEqual(len(msg["samples"]), 1000)
+        self.assertEqual(msg["samples"][7], {
+            "metric_type": "queue_depth", "device": "tor0",
+            "labels": {"queue": 7}, "value": 7, "timestep": 123456})
+
+    def test_websocket_refuses_a_non_integer_epoch_id(self):
+        from starlette.websockets import WebSocketDisconnect
+        with self.assertNoLogs("openoptics.dashboard.web.websocket", "ERROR"):
+            with self.assertRaises(WebSocketDisconnect) as refused:
+                with self.client.websocket_connect("/ws/live?epoch_id=abc"):
+                    pass
+        self.assertEqual(refused.exception.code, 1008)
+        self.assertEqual(len(self.broker._subscribers), 0)
 
     def _publish(self, *events):
         loop = self.broker._loop

@@ -41,7 +41,19 @@ class TestReconfigEventPublisher(unittest.TestCase):
         for qid in (3, 5, 1, 9):
             self.pub.emit("tor0", qid)
         rows = self.repo.query_samples(self.epoch.id, metric_type=METRIC_TYPE)
-        self.assertEqual([r.timestep for r in rows], [0, 1, 2, 3])
+        self.assertEqual([r.value for r in rows], [3, 5, 1, 9])
+        steps = [r.timestep for r in rows]
+        self.assertEqual(steps, sorted(set(steps)))   # strictly increasing
+
+    def test_timestep_is_microseconds_since_the_epoch_began(self):
+        import time
+        self.pub.emit("tor0", 0)
+        self.pub.emit("tor0", 0)   # a repeated qid is an event too: both kept
+        elapsed = (time.time() - self.epoch.created_at) * 1e6
+        rows = self.repo.query_samples(self.epoch.id, metric_type=METRIC_TYPE)
+        self.assertEqual(len(rows), 2)
+        for r in rows:
+            self.assertLessEqual(r.timestep, elapsed)
 
     def test_emit_unbound_is_noop(self):
         unbound = ReconfigEventPublisher()

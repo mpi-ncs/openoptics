@@ -14,8 +14,9 @@ without any schema change.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Union
+from typing import Any, Dict, Tuple, Union
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,8 @@ class MetricSample:
     metric_type: str
     device: str
     value: float
+    # Chart x-axis: microseconds since the start of the epoch. Wall-clock time
+    # for polling collectors and reconfig events, simulated time for ns-3.
     timestep: int
     timestamp: float
     epoch_id: int
@@ -36,4 +39,18 @@ class TopologyUpdate:
     timestep: int = 0
 
 
-Event = Union[MetricSample, TopologyUpdate]
+@dataclass(frozen=True)
+class MetricBatch:
+    """The samples of one collector tick, sent to live subscribers as one
+    message: a tick of a 16-node network is several hundred samples, more
+    than a subscriber queue holds."""
+    epoch_id: int
+    samples: Tuple[MetricSample, ...]
+
+
+Event = Union[MetricSample, MetricBatch, TopologyUpdate]
+
+
+def elapsed_us(since: float) -> int:
+    """Wall-clock ``timestep``: microseconds since ``since`` (``time.time()``)."""
+    return max(0, int((time.time() - since) * 1_000_000))

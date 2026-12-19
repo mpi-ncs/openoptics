@@ -14,6 +14,7 @@
     <img id="topo-image" alt="Topology">
   </section>
 
+  <p class="history-note" id="history-note" hidden></p>
   <section class="metrics-panel" id="metrics-panel"></section>
 
   <section class="empty-state" id="empty-state" hidden>
@@ -22,6 +23,8 @@
   </section>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+{# Chart.js 4.4.0 (MIT, see static/vendor/chart.js.LICENSE.md), bundled so the
+   page works without internet access. #}
+<script src="{{ url_for('static', path='/vendor/chart-4.4.0.umd.js') }}"></script>
 <script type="module" src="{{ url_for('static', path='/js/app.js') }}"></script>
 {% endblock %}
