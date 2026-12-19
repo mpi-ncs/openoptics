@@ -29,13 +29,15 @@ def _build_slice_to_topo(nb_node, circuits):
             g = nx.DiGraph()
             g.add_nodes_from(range(nb_node))
             slice_to_topo[ts] = g
+        if n1 == -1:  # guardband slice: no circuits
+            continue
         slice_to_topo[ts].add_edge(n1, n2, port1=p1, port2=p2)
         slice_to_topo[ts].add_edge(n2, n1, port1=p2, port2=p1)
     return slice_to_topo
 
 
-def _rr_topo(nb_node=4):
-    circuits = OpticalTopo.round_robin(nb_node=nb_node)
+def _rr_topo(nb_node=4, guardband=False):
+    circuits = OpticalTopo.round_robin(nb_node=nb_node, guardband=guardband)
     return _build_slice_to_topo(nb_node, circuits)
 
 
@@ -185,58 +187,101 @@ class TestRoutingVlb(unittest.TestCase):
     def setUp(self):
         self.nb_node = 4
         self.slice_to_topo = _rr_topo(self.nb_node)
-        # VLB uses one port per time slice for indirect hops
-        self.tor_to_ocs_port = [0, 1, 2]
 
     def test_returns_paths_for_all_pairs_and_slices(self):
-        paths = OpticalRouting.routing_vlb(self.slice_to_topo, self.tor_to_ocs_port)
+        paths = OpticalRouting.routing_vlb(self.slice_to_topo)
         nb_ts = len(self.slice_to_topo)
         nb_pairs = self.nb_node * (self.nb_node - 1)
         self.assertEqual(len(paths), nb_pairs * nb_ts)
 
-    def test_direct_paths_have_one_step(self):
-        paths = OpticalRouting.routing_vlb(self.slice_to_topo, self.tor_to_ocs_port)
+    def _check_paths(self, slice_to_topo, paths):
+        """Direct paths use a circuit of their slice; all others start with
+        the random-uplink sentinel and end with a node step to dst."""
+        indirect = 0
         for p in paths:
-            if len(p.steps) == 1:
-                # Direct path: step is port-based
-                self.assertEqual(p.steps[0].step_type, "port")
+            for step in p.steps:
+                if step.step_type == "port" and step.send_port != ANY:
+                    # A concrete port must have a circuit in its slice.
+                    self.assertEqual(
+                        OpticalRouting.find_send_port(
+                            slice_to_topo[step.send_ts], step.cur_node, p.dst),
+                        step.send_port, f"dark port in {p}")
+            if slice_to_topo[p.arrival_ts].has_edge(p.src, p.dst):
+                self.assertEqual(len(p.steps), 1)
+                self.assertEqual(p.steps[0].send_ts, p.arrival_ts)
+                continue
+            indirect += 1
+            self.assertEqual(len(p.steps), 2)
+            hop0, hop1 = p.steps
+            self.assertEqual(
+                (hop0.step_type, hop0.cur_node, hop0.send_port, hop0.send_ts),
+                ("port", ANY, ANY, ANY))
+            self.assertEqual(
+                (hop1.step_type, hop1.cur_node, hop1.send_node), ("node", ANY, p.dst))
+        self.assertGreater(indirect, 0)
 
-    def test_random_true_emits_sentinel_hop0(self):
-        """random=True should emit ANY in every field for hop0 on indirect paths."""
-        paths = OpticalRouting.routing_vlb(
-            self.slice_to_topo, self.tor_to_ocs_port, random=True)
-        indirect = [p for p in paths if len(p.steps) == 2]
-        self.assertGreater(len(indirect), 0, "Should have at least one indirect path")
-        for p in indirect:
-            hop0 = p.steps[0]
-            self.assertEqual(hop0.step_type, "port")
-            self.assertEqual(hop0.send_port, ANY)
-            self.assertEqual(hop0.send_ts, ANY)
-            self.assertEqual(hop0.cur_node, ANY)
+    def test_even_round_robin(self):
+        self._check_paths(self.slice_to_topo, OpticalRouting.routing_vlb(self.slice_to_topo))
 
-    def test_random_false_emits_concrete_hop0(self):
-        """random=False (default) should emit concrete port/ts for hop0."""
-        paths = OpticalRouting.routing_vlb(
-            self.slice_to_topo, self.tor_to_ocs_port, random=False)
-        indirect = [p for p in paths if len(p.steps) == 2]
-        self.assertGreater(len(indirect), 0)
-        for p in indirect:
-            hop0 = p.steps[0]
-            self.assertEqual(hop0.step_type, "port")
-            self.assertNotEqual(hop0.send_port, ANY)
-            self.assertNotEqual(hop0.send_ts, ANY)
+    def test_guardband_slices_use_the_sentinel(self):
+        topo = _rr_topo(4, guardband=True)
+        self._check_paths(topo, OpticalRouting.routing_vlb(topo))
 
-    def test_random_direct_paths_unchanged(self):
-        """random=True should not affect direct (1-hop) paths."""
-        paths_det = OpticalRouting.routing_vlb(
-            self.slice_to_topo, self.tor_to_ocs_port, random=False)
-        paths_rng = OpticalRouting.routing_vlb(
-            self.slice_to_topo, self.tor_to_ocs_port, random=True)
-        direct_det = [(p.src, p.dst, p.arrival_ts, p.steps[0].send_port, p.steps[0].send_ts)
-                      for p in paths_det if len(p.steps) == 1]
-        direct_rng = [(p.src, p.dst, p.arrival_ts, p.steps[0].send_port, p.steps[0].send_ts)
-                      for p in paths_rng if len(p.steps) == 1]
-        self.assertEqual(sorted(direct_det), sorted(direct_rng))
+    def test_odd_round_robin_uses_the_sentinel(self):
+        # With an odd node count one ToR has no circuit in each slice.
+        topo = _rr_topo(5)
+        self._check_paths(topo, OpticalRouting.routing_vlb(topo))
+
+    def test_all_random_always_takes_two_hops(self):
+        paths = OpticalRouting.routing_vlb_all_random(self.slice_to_topo)
+        self.assertEqual(len(paths), 4 * 3 * len(self.slice_to_topo))
+        for p in paths:
+            hop0, hop1 = p.steps
+            self.assertEqual((hop0.cur_node, hop0.send_port, hop0.send_ts), (ANY, ANY, ANY))
+            self.assertEqual((hop1.step_type, hop1.send_node), ("node", p.dst))
+
+    def test_deprecated_arguments_warn_and_are_ignored(self):
+        expected = OpticalRouting.routing_vlb(self.slice_to_topo)
+        with self.assertWarnsRegex(DeprecationWarning, "tor_to_ocs_port"):
+            positional = OpticalRouting.routing_vlb(self.slice_to_topo, [0])
+        with self.assertWarnsRegex(DeprecationWarning, "random"):
+            keyword = OpticalRouting.routing_vlb(self.slice_to_topo, random=True)
+        with self.assertWarnsRegex(DeprecationWarning, "random"):
+            not_random = OpticalRouting.routing_vlb(self.slice_to_topo, random=False)
+        self.assertEqual(positional, expected)
+        self.assertEqual(keyword, expected)
+        self.assertEqual(not_random, expected)
+        with self.assertWarnsRegex(DeprecationWarning, "tor_to_ocs_port"):
+            OpticalRouting.routing_vlb_all_random(self.slice_to_topo, [0])
+
+    def test_no_warning_without_deprecated_arguments(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            OpticalRouting.routing_vlb(self.slice_to_topo)
+            OpticalRouting.routing_vlb_all_random(self.slice_to_topo)
+
+    def _indirect_entry(self, routing_mode):
+        from openoptics import utils
+        topo = _rr_topo(4, guardband=True)
+        entries = utils.path2entries(OpticalRouting.routing_vlb(topo), routing_mode)
+        # tor0 has no circuit in guardband slice 1.
+        return next(e for e in entries[0] if e.dst == 2 and e.arrival_ts == 1)
+
+    def test_source_table_entry_carries_any(self):
+        from openoptics import utils
+        (entry,) = utils.tor_table_routing_source(self._indirect_entry("Source"))
+        self.assertEqual(entry.action, "write_ssrr_header_1")
+        self.assertEqual(entry.match_keys, {"dst": 2, "arrival_ts": 1})
+        # (cur_node, send_ts, send_port_or_node) per hop
+        self.assertEqual(entry.action_params["hops"], [(ANY, ANY, ANY), (ANY, ANY, 2)])
+
+    def test_per_hop_table_entry_carries_any(self):
+        from openoptics import utils
+        (entry,) = utils.tor_table_routing_per_hop(self._indirect_entry("Per-hop"))
+        self.assertEqual(entry.match_keys, {"dst": 2, "arrival_ts": 1})
+        self.assertEqual(
+            entry.action_params, {"cur_node": ANY, "send_ts": ANY, "send_port": ANY})
 
 
 # ---------------------------------------------------------------------------

@@ -84,9 +84,7 @@ SCENARIOS: List[Scenario] = [
     Scenario(
         label="opera + routing_vlb (src)",
         topo=lambda: OpticalTopo.opera(nb_node=NB_NODE, nb_link=NB_LINK),
-        routing=lambda net: OpticalRouting.routing_vlb(
-            net.get_topo(), net.tor_ocs_ports,
-        ),
+        routing=lambda net: OpticalRouting.routing_vlb(net.get_topo()),
         routing_mode="Source",
     ),
     Scenario(

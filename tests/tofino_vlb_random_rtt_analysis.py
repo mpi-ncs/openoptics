@@ -1,6 +1,6 @@
 """VLB random RTT analysis: runtime-random intermediate selection.
 
-Uses routing_vlb(random=True) which emits ANY (255 on the switch) for the first
+Uses routing_vlb, which emits ANY (255 on the switch) for the first
 hop.  The Tofino data plane picks a random port via Random<> per packet, then
 the transit ToR resolves the second hop via cal_port_slice_to_node.
 
@@ -27,8 +27,7 @@ net = Toolbox.BaseNetwork(
 
 circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True)
 assert net.deploy_topo(circuits)
-paths = OpticalRouting.routing_vlb(
-    net.get_topo(), tor_to_ocs_port=list(range(2)), random=True)
+paths = OpticalRouting.routing_vlb(net.get_topo())
 assert net.deploy_routing(paths, routing_mode="Source")
 
 print()
@@ -63,7 +62,7 @@ print(out.splitlines()[-1] if out.splitlines() else "")
 if rtts:
     rtts.sort()
     n = len(rtts)
-    print(f"\n=== RTT CDF ({n} samples, slice_duration=500us, random=True) ===")
+    print(f"\n=== RTT CDF ({n} samples, slice_duration=500us) ===")
     print(f"  min:  {rtts[0]:.3f} ms")
     print(f"  p10:  {rtts[int(n*0.10)]:.3f} ms")
     print(f"  p25:  {rtts[int(n*0.25)]:.3f} ms")

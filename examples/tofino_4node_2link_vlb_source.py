@@ -1,8 +1,7 @@
 """Example: 4-node / 2-uplink Tofino optical network with VLB + source routing.
 
-Uses runtime-random VLB (routing_vlb with random=True): for slices without a
-direct link, the source ToR picks a random uplink port via Tofino's Random<>
-primitive.  The intermediate ToR resolves the final hop via
+For slices without a direct link, the source ToR picks a random uplink port
+via Tofino's Random<> primitive.  The intermediate ToR resolves the final hop via
 cal_port_slice_to_node.
 
 Expects ./openoptics-tofino.toml in cwd with 2 OCS uplinks per ToR (adjust
@@ -36,8 +35,7 @@ if __name__ == "__main__":
     circuits = OpticalTopo.opera(nb_node=nb_node, nb_link=nb_link, guardband=True)
     assert net.deploy_topo(circuits), "Topology deployment failed"
 
-    paths = OpticalRouting.routing_vlb(
-        net.get_topo(), tor_to_ocs_port=list(range(nb_link)), random=True)
+    paths = OpticalRouting.routing_vlb(net.get_topo())
     assert net.deploy_routing(paths, routing_mode="Source"), "Routing deployment failed"
 
     net.start()

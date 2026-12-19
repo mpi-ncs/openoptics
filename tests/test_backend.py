@@ -384,6 +384,49 @@ class TestMininetRandomUplinkTables(unittest.TestCase):
         self.assertEqual(loaded["tor1"], [])    # no uplink of tor1 sends in any slice
 
 
+_TOR_SWITCH = "/behavioral-model/targets/tor_switch/tor_switch"
+
+
+@unittest.skipUnless(
+    HAS_MININET and os.path.exists(_TOR_SWITCH) and os.geteuid() == 0,
+    "needs Mininet, the BMv2 tor_switch and root",
+)
+class TestMininetVlb(unittest.TestCase):
+    """VLB on a running Mininet network: no packet is sent into a dark port."""
+
+    def test_no_loss_across_guardband_slices(self):
+        import re
+        from openoptics import OpticalRouting, OpticalTopo, Toolbox
+
+        nb_node, nb_ping = 4, 12
+        net = Toolbox.BaseNetwork(
+            name="test_vlb", backend="Mininet", nb_node=nb_node,
+            time_slice_duration_ms=64, use_webserver=False,
+        )
+        try:
+            # Half of the slices have no circuit at all.
+            self.assertTrue(net.deploy_topo(
+                OpticalTopo.round_robin(nb_node=nb_node, guardband=True)))
+            paths = OpticalRouting.routing_vlb(net.get_topo())
+            self.assertTrue(net.deploy_routing(paths, routing_mode="Source"))
+
+            hosts = [net._backend._net.get(f"h{i}") for i in range(nb_node)]
+            # The interval is not a multiple of the slice, so packets arrive in
+            # every slice.
+            pings = [
+                src.popen(f"ping -i 0.21 -c {nb_ping} -W 4 {hosts[(i + 1) % nb_node].IP()}")
+                for i, src in enumerate(hosts)
+            ]
+            received = sum(
+                int(re.search(r"(\d+) received", ping.communicate()[0].decode()).group(1))
+                for ping in pings
+            )
+        finally:
+            net.stop_network()
+        # A first hop into a dark port, as before, loses about half of the packets.
+        self.assertGreaterEqual(received / (nb_ping * len(pings)), 0.9)
+
+
 class TestTofinoLoadTable(unittest.TestCase):
 
     def load(self, entry):

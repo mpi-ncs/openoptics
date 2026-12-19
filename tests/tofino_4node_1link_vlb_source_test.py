@@ -1,8 +1,8 @@
 """End-to-end Tofino testbed test: 4 logical ToRs, 1 uplink, VLB + source routing.
 
-Uses deterministic VLB: for slices without a direct link, the source ToR sends
-through a pre-selected port; the intermediate ToR forwards to the final
-destination using the pre-computed second hop resolved by the backend.
+For slices without a direct link, the source ToR picks a random uplink (here
+the only one); the intermediate ToR forwards to the final destination via
+cal_port_slice_to_node.
 
 Run from inside the Docker container:
     sudo docker exec -w /openoptics openoptics bash -c \\
@@ -28,8 +28,7 @@ net = Toolbox.BaseNetwork(
 
 circuits = OpticalTopo.opera(nb_node=4, nb_link=1, guardband=True)
 assert net.deploy_topo(circuits)
-paths = OpticalRouting.routing_vlb(
-    net.get_topo(), tor_to_ocs_port=list(range(1)))
+paths = OpticalRouting.routing_vlb(net.get_topo())
 assert net.deploy_routing(paths, routing_mode="Source")
 
 print()

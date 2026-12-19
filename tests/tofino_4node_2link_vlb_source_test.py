@@ -28,8 +28,7 @@ net = Toolbox.BaseNetwork(
 
 circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True)
 assert net.deploy_topo(circuits)
-paths = OpticalRouting.routing_vlb(
-    net.get_topo(), tor_to_ocs_port=list(range(2)), random=True)
+paths = OpticalRouting.routing_vlb(net.get_topo())
 assert net.deploy_routing(paths, routing_mode="Source")
 
 print()

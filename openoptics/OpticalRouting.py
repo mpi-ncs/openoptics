@@ -783,22 +783,50 @@ def _earliest_routes_to(dst, nodes, senders, max_hops):
     return {key: label[2] for key, label in done.items() if key[0] != dst}
 
 
-def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port: List[int],
-                random: bool = False) -> List[Path]:
+def _warn_vlb_deprecated(func_name: str, **given) -> None:
+    """Warn about arguments the VLB routings no longer use."""
+    for name, value in given.items():
+        if value is not None:
+            warnings.warn(
+                f"{func_name}(): '{name}' is deprecated and ignored; the ToR "
+                f"picks the uplink of an indirect first hop at random.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+
+
+def _vlb_indirect_steps(dst: int) -> List[Step]:
+    """Two VLB hops: a random uplink, then the next direct circuit to dst."""
+    return [
+        Step(cur_node=ANY, step_type="port", send_port=ANY, send_ts=ANY),
+        Step(cur_node=ANY, step_type="node", send_node=dst),
+    ]
+
+
+def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port=None,
+                random=None) -> List[Path]:
     """
     VLB routing.
 
+    If the source has a direct circuit to the destination in the arrival
+    slice, the packet takes it. Otherwise it takes two hops. The first is one
+    of the source ToR's uplinks, picked by the ToR uniformly at random among
+    all its uplinks, whether or not the uplink has a circuit in the current
+    slice, and the packet leaves at that uplink's next circuit. The ToR it
+    reaches forwards it on its next direct circuit to the destination. The
+    uplink is picked this way on all three backends (Mininet, ns-3, Tofino).
+
     Args:
         slice_to_topo: Topology for each time slice
-        tor_to_ocs_port: Port mapping from ToR to OCS
-        random: If True, emit ANY in every field for the first hop so that the
-            data plane picks a random port at runtime (requires Tofino Random<>
-            support).  If False (default), use a deterministic port selection
-            from tor_to_ocs_port.
+        tor_to_ocs_port: Deprecated and ignored, will be removed in the next
+            release. The ToR picks the uplink, not the routing function.
+        random: Deprecated and ignored, will be removed in the next release.
+            The first indirect hop is always random.
 
     Returns:
         A list of paths for VLB routing
     """
+    _warn_vlb_deprecated("routing_vlb", tor_to_ocs_port=tor_to_ocs_port, random=random)
     paths = []
     nodes = slice_to_topo[0].nodes()
     slices = slice_to_topo.keys()
@@ -810,84 +838,43 @@ def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port: List[int],
             for ts in slices:
                 send_port = find_send_port(slice_to_topo[ts], node1, node2)
                 if send_port is not None: # There is direct connection at this time slice.
-                    path = Path(
-                        src=node1,
-                        arrival_ts=ts,
-                        dst=node2,
-                        steps=[
-                            Step(cur_node=node1,
-                                 step_type="port",
-                                 send_port=send_port,
-                                 send_ts=ts,
-                            ),
-                        ]
-                    )
-                else: #There is no direct connection at this time slice. Send to a random node.
-                    if random:
-                        first_step = Step(
-                            cur_node=ANY,
-                            step_type="port",
-                            send_port=ANY,
-                            send_ts=ANY,
-                        )
-                    else:
-                        first_step = Step(
-                            cur_node=node1,
-                            step_type="port",
-                            send_port=tor_to_ocs_port[ts%len(tor_to_ocs_port)],
-                            send_ts=ts,
-                        )
-                    path = Path(
-                        src=node1,
-                        arrival_ts=ts,
-                        dst=node2,
-                        steps=[
-                            first_step,
-                            Step(cur_node=ANY, step_type="node", send_node=node2),
-                        ],
-                    )
-                paths.append(path)
+                    steps = [
+                        Step(cur_node=node1,
+                             step_type="port",
+                             send_port=send_port,
+                             send_ts=ts,
+                        ),
+                    ]
+                else: # No direct connection at this time slice. Send to a random uplink.
+                    steps = _vlb_indirect_steps(node2)
+                paths.append(Path(src=node1, arrival_ts=ts, dst=node2, steps=steps))
 
     return paths
 
 
-def routing_vlb_all_random(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port) -> List[Path]:
+def routing_vlb_all_random(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port=None) -> List[Path]:
     """
-    VLB routing.
+    VLB routing that always takes two hops, even if the source has a direct
+    circuit to the destination: a random uplink first (see
+    :py:func:`routing_vlb`), then the next direct circuit to the destination.
 
     Args:
         slice_to_topo: Topology for each time slice
-        tor_to_ocs_port: Port mapping from ToR to OCS
+        tor_to_ocs_port: Deprecated and ignored, will be removed in the next
+            release. The ToR picks the uplink, not the routing function.
 
     Returns:
         A list of paths for VLB routing
     """
-    paths = []
+    _warn_vlb_deprecated("routing_vlb_all_random", tor_to_ocs_port=tor_to_ocs_port)
     nodes = slice_to_topo[0].nodes()
-    slices = slice_to_topo.keys()
-
-    for node1 in nodes:
-        for node2 in nodes:
-            if node1 == node2:
-                continue
-            for ts in slices:
-                path = Path(
-                    src=node1,
-                    arrival_ts=ts,
-                    dst=node2,
-                    steps=[
-                        Step(
-                            cur_node=node1,
-                            step_type="port",
-                            send_port=tor_to_ocs_port[0],
-                            send_ts=ts,
-                        ),
-                        Step(cur_node=ANY, step_type="node", send_node=node2),
-                    ],
-                )
-                paths.append(path)
-
-    return paths
+    return [
+        Path(src=node1, arrival_ts=ts, dst=node2, steps=_vlb_indirect_steps(node2))
+        for node1 in nodes
+        for node2 in nodes
+        if node1 != node2
+        for ts in slice_to_topo.keys()
+    ]
 
 
 def routing_ksp(slice_to_topo: Dict[int, nx.Graph]) -> List[Path]:

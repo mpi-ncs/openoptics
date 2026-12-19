@@ -77,8 +77,7 @@ PROBE_BASE_START_S = 0.05       # first pair kicks off at 50 ms
 class Scenario:
     label: str
     topo: Callable                  # () -> circuits
-    # (net) -> paths. Takes the BaseNetwork so routing functions that need
-    # tor_to_ocs_port (e.g. routing_vlb) can read it off net.tor_ocs_ports.
+    # (net) -> paths. Takes the BaseNetwork to read the deployed topology.
     routing: Callable
     routing_mode: str               # "Per-hop" or "Source"
 
@@ -93,9 +92,7 @@ SCENARIOS: List[Scenario] = [
     Scenario(
         label="opera + routing_vlb (src)",
         topo=lambda: OpticalTopo.opera(nb_node=NB_NODE, nb_link=NB_LINK),
-        routing=lambda net: OpticalRouting.routing_vlb(
-            net.get_topo(), net.tor_ocs_ports,
-        ),
+        routing=lambda net: OpticalRouting.routing_vlb(net.get_topo()),
         routing_mode="Source",
     ),
     Scenario(
