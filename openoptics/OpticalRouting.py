@@ -816,6 +816,10 @@ def routing_vlb(slice_to_topo: Dict[int, nx.Graph], tor_to_ocs_port=None,
     reaches forwards it on its next direct circuit to the destination. The
     uplink is picked this way on all three backends (Mininet, ns-3, Tofino).
 
+    Deploy these paths with ``routing_mode="Source"``. Per-hop routing gives
+    every ToR the first step only, so there the second ToR would draw another
+    random uplink; ``deploy_routing`` refuses that.
+
     Args:
         slice_to_topo: Topology for each time slice
         tor_to_ocs_port: Deprecated and ignored, will be removed in the next
