@@ -863,12 +863,16 @@ class Ns3Backend(BackendBase):
 
     def _allocate_traffic_port(self) -> int:
         port = self._next_traffic_port
+        # Skip ports that a flow asked for by number.
+        taken = {bound for _, bound, _ in self._bound_ports}
+        while port in taken:
+            port += 1
         if port > _LAST_PORT:
             raise RuntimeError(
                 f"no traffic port left: the {_LAST_PORT - _FIRST_TRAFFIC_PORT + 1} "
                 f"automatic ports ({_FIRST_TRAFFIC_PORT}..{_LAST_PORT}) are used up"
             )
-        self._next_traffic_port += 1
+        self._next_traffic_port = port + 1
         return port
 
     def _claim_port(self, dst: int, port: int, protocol: str) -> None:

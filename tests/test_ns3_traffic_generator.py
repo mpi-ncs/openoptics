@@ -520,6 +520,14 @@ class TrafficGeneratorNs3EndToEndTests(unittest.TestCase):
             net.udp_traffic().flow(0, 1, port=70_000).install()
         net.stop_network()
 
+    def test_automatic_ports_skip_the_ones_asked_for(self):
+        net = self._net()
+        first = net._backend._next_traffic_port
+        net.udp_traffic().flow(0, 1, port=first).install()
+        net.udp_traffic().flow(2, 1).install()    # used to be handed `first` too
+        self.assertEqual(net._backend._next_traffic_port, first + 2)
+        net.stop_network()
+
     def test_running_out_of_ports_is_an_error(self):
         net = self._net()
         net._backend._next_traffic_port = 65_535
