@@ -32,7 +32,8 @@ pip install "openoptics[tofino]"
 cd ~/my-testbed
 openoptics-gen-config                 # writes ./openoptics-tofino.toml
 # edit openoptics-tofino.toml to fill in USER, jumphost.example.com,
-# IPs, MACs, etc. for your testbed (see §1.3)
+# IPs, MACs, etc. for your testbed (see §1.3). The template has one uplink
+# per ToR; the script below uses two, so list two tor_ocs_port_pairs each.
 ```
 
 Then reference that file as `config_file=` in your deployment script:
@@ -238,14 +239,15 @@ topology generators).
    builds the `logical_tor ↔ pipe` map and the `ip_to_tor` table, and creates a
    `TofinoDeployer`. **No SSH yet.** The config is checked here, and all
    problems are reported in one `ConfigurationError`: template values left in,
-   a `tor_id` outside `0..nb_node-1`, two logical ToRs on one pipe, fewer
-   `tor_ocs_port_pairs` than `nb_link`.
+   a `tor_id` outside `0..nb_node-1`, two logical ToRs on one pipe, a number
+   of `tor_ocs_port_pairs` that differs from `nb_link`.
 2. `deploy_topo(circuits)` and `deploy_routing(paths, …)` call `load_table()`
    for each switch. The backend accumulates entries per switch; `clear_table()`
    is a no-op — the remote setup script wipes state on startup.
 3. `deploy_topo` deploys the OCS; the ToRs are deployed at the end of
    `deploy_routing` (ToRs that are no source in any path get empty tables),
-   or earlier, as soon as every ToR has entries. The backend refuses entries
+   or earlier, as soon as every ToR has entries. The tables are loaded once:
+   routing entries that arrive after that are refused with a warning. The backend refuses entries
    that exceed the size of their P4 table. It then writes the JSON
    config files (`openoptics_config.json`, `ocs_entries.json`,
    `tor_entries_tor{N}.json`) to `run_dir` and invokes the deployer, which

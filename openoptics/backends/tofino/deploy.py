@@ -717,13 +717,17 @@ class TofinoDeployer:
 
         # Append bfshell output to the remote log file for diagnostics
         append_cmd = f"cat >> /tmp/openoptics_{role}.log << 'BFSHELL_EOF'\n{output}\nBFSHELL_EOF"
-        ssh.exec_command(append_cmd)
+        try:
+            ssh.exec_command(append_cmd)
+        except Exception as exc:
+            logger.debug("Could not append the bfshell output to the %s log: %s", role, exc)
 
         for line in output.splitlines():
             if "[OpenOptics]" in line:
                 logger.info("%s: %s", role.upper(), line.strip())
 
-        if done_marker not in output:
+        # A line the script printed, not its source quoted in a traceback.
+        if not any(line.strip().startswith(done_marker) for line in output.splitlines()):
             last_lines = "\n".join(output.strip().splitlines()[-10:])
             raise RuntimeError(
                 f"{role.upper()} setup script {setup_script} did not finish "

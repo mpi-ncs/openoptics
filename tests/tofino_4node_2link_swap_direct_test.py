@@ -38,8 +38,9 @@ from openoptics import Toolbox, OpticalTopo, OpticalRouting
 logging.basicConfig(level=logging.INFO, stream=sys.stdout)
 logging.getLogger("paramiko").setLevel(logging.WARNING)
 
-# Your filled-in copy of the config template of the same name; it is not
-# tracked. Another file: OPENOPTICS_CONFIG=/path/to/config.toml
+# A filled-in copy of config_4tor_2link.toml with tor_ids 1 and 2 swapped (see
+# the docstring); it is not tracked. Another file:
+# OPENOPTICS_CONFIG=/path/to/config.toml
 CONFIG_FILE = os.environ.get("OPENOPTICS_CONFIG") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), os.pardir,
     "openoptics", "backends", "tofino", "config_4tor_2link_swap.local.toml",

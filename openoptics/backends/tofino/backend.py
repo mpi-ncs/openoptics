@@ -221,6 +221,10 @@ class TofinoBackend(BackendBase):
 
         # Pre-flight: surface placeholder sentinels and a layout that does not
         # fit the network as one actionable error before any SSH connection.
+        if time_slice_duration_us <= 0:
+            raise ValueError(
+                f"time_slice_duration_us must be positive, got {time_slice_duration_us}."
+            )
         self._validate_config(nb_node=nb_node, nb_link=nb_link)
 
         # Map each logical ToR to a Tofino pipeline (0–3) on its physical switch.
@@ -372,6 +376,15 @@ class TofinoBackend(BackendBase):
                 self._pending_ip_to_dst_node[tor_id] = ip_to_dst_entries
             if cal_port_entries:
                 self._pending_cal_port[tor_id] = cal_port_entries
+
+            if routing_entries and self._tors_deployed:
+                # The setup script loads the tables once, when the switch starts.
+                logger.warning(
+                    "load_table(%s): the ToRs are already deployed; %d routing "
+                    "entries were not loaded. Deploy the whole routing in one "
+                    "deploy_routing() call.", switch_name, len(routing_entries),
+                )
+                return False
 
             if routing_entries:
                 self._pending_tor_entries[tor_id] = routing_entries
@@ -851,8 +864,8 @@ class TofinoBackend(BackendBase):
     def _check_table_fits(self, owner: str, p4_file: str, table: str, count: int) -> None:
         """Refuse a deployment whose entries overflow a P4 table.
 
-        Checked before anything is uploaded: on the switch the overflow only
-        shows as a setup script that stops half-way.
+        Checked before the switch is set up: there the overflow only shows as
+        a setup script that stops half-way.
         """
         size = self._p4_table_size(p4_file, table)
         if size is not None and count > size:
@@ -874,6 +887,24 @@ class TofinoBackend(BackendBase):
             self._tors_deployed = True
             return
 
+        try:
+            self._generate_and_deploy_tors()
+        except Exception:
+            # The OCS deployment runs in the background: collect it, so that it
+            # is not left running and its own failure is not lost.
+            try:
+                self._wait_for_ocs()
+            except Exception as exc:
+                logger.error("The OCS deployment failed as well: %s", exc)
+            raise
+        self._wait_for_ocs()
+        self._tors_deployed = True
+        self._pending_tor_entries.clear()
+        self._pending_ip_to_dst_node.clear()
+        self._pending_cal_port.clear()
+
+    def _generate_and_deploy_tors(self) -> None:
+        """Write the ToR JSON files and runtime config, then deploy all ToRs."""
         # Generate one JSON file per ToR
         for tor_id, entries in self._pending_tor_entries.items():
             pipe_id = self._tor_pipe_ids.get(tor_id, tor_id % 4)
@@ -903,13 +934,6 @@ class TofinoBackend(BackendBase):
         self._deployer.deploy_tors(
             remote_workdir=self._remote_workdir,
         )
-        self._tors_deployed = True
-        self._pending_tor_entries.clear()
-        self._pending_ip_to_dst_node.clear()
-        self._pending_cal_port.clear()
-
-        # Wait for async OCS deployment to finish
-        self._wait_for_ocs()
 
     def _gen_tor_json(self, tor_id: int, pipe_id: int, entries: list) -> dict:
         """Convert TableEntry objects to ToR JSON format.
@@ -1240,6 +1264,7 @@ class TofinoBackend(BackendBase):
     # directory. Match these so an unedited template produces a single
     # actionable error instead of a paramiko gaierror.
     _HOST_PLACEHOLDERS = frozenset({"OCS_SWITCH_IP", "TOR_SWITCH_IP"})
+    _PIPES_PER_SWITCH = 4  # a Tofino2 has four pipelines
     _MGMT_IP_RE = re.compile(r"SERVER\d*_MGMT_IP")
 
     @classmethod
@@ -1308,6 +1333,12 @@ class TofinoBackend(BackendBase):
                         f"{nb_node - 1} or raise nb_node."
                     )
                 pipe = tor_cfg.get("pipe_id")
+                if pipe is not None and pipe not in range(self._PIPES_PER_SWITCH):
+                    issues.append(
+                        f"logical_tor tor_id={tid} on '{name}' has pipe_id "
+                        f"{pipe!r}; a switch has pipes 0.."
+                        f"{self._PIPES_PER_SWITCH - 1}."
+                    )
                 if pipe is not None:
                     if pipe in pipe_to_tor:
                         issues.append(
@@ -1317,17 +1348,20 @@ class TofinoBackend(BackendBase):
                         )
                     pipe_to_tor.setdefault(pipe, tid)
                 pairs = tor_cfg.get("tor_ocs_port_pairs")
-                if pairs is not None and len(pairs) < nb_link:
+                if pairs is not None and len(pairs) != nb_link:
+                    # Every listed pair is brought up and joins the OCS
+                    # rotation, so extra ones are not harmless.
                     issues.append(
                         f"logical_tor tor_id={tid} has {len(pairs)} "
                         f"tor_ocs_port_pairs but the network has nb_link="
-                        f"{nb_link}; add the missing uplinks or lower nb_link."
+                        f"{nb_link}; they must match."
                     )
-                elif pairs is not None and len(pairs) > nb_link:
-                    logger.warning(
-                        "logical_tor tor_id=%s has %d tor_ocs_port_pairs but "
-                        "nb_link=%d; only the first %d are used.",
-                        tid, len(pairs), nb_link, nb_link,
+                if pairs is not None and any(
+                    not isinstance(pair, (list, tuple)) or len(pair) != 2 for pair in pairs
+                ):
+                    issues.append(
+                        f"logical_tor tor_id={tid}: each entry of "
+                        f'tor_ocs_port_pairs is [ToR port, OCS port], e.g. ["7/0", "7/0"].'
                     )
                 mgmt = tor_cfg.get("server_mgmt_ip", "")
                 if mgmt and self._MGMT_IP_RE.fullmatch(mgmt.strip()):

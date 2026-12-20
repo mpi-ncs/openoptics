@@ -449,6 +449,16 @@ class TestTofinoConfigCheck(unittest.TestCase):
         self.assertIn("nb_node=2", message)
         self.assertIn("has 1 tor_ocs_port_pairs", message)
 
+    def test_more_uplinks_than_nb_link_and_bad_pipes_are_refused(self):
+        from openoptics.backends.tofino.backend import ConfigurationError
+        tors = [_logical_tor(0, 4, nb_link=2), _logical_tor(1, 1, nb_link=2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigurationError) as ctx:
+                _tofino_backend(tmp, _tofino_config(tors), nb_node=2, nb_link=1)
+        message = str(ctx.exception)
+        self.assertIn("has pipe_id 4", message)
+        self.assertIn("has 2 tor_ocs_port_pairs", message)
+
 
 class TestTofinoDeployTrigger(unittest.TestCase):
 
@@ -483,6 +493,41 @@ class TestTofinoDeployTrigger(unittest.TestCase):
         self.backend._deployer.deploy_tors.assert_called_once()
         self.backend.finish_routing()
         self.backend._deployer.deploy_tors.assert_called_once()
+
+    def test_routing_entries_after_the_deployment_are_refused(self):
+        self.backend.load_table("tor0", [_vlb_entry()])
+        self.backend.finish_routing()
+        with self.assertLogs("openoptics.backends.tofino.backend", "WARNING") as logs:
+            self.assertFalse(self.backend.load_table("tor1", [_vlb_entry()]))
+        self.assertIn("already deployed", logs.output[0])
+        self.backend._deployer.deploy_tors.assert_called_once()
+
+    def test_failed_tor_deployment_still_collects_the_ocs_deployment(self):
+        from concurrent.futures import Future
+        ocs = Future()
+        ocs.set_exception(RuntimeError("OCS setup failed"))
+        self.backend._ocs_future = ocs
+        self.backend._deployer.deploy_tors.side_effect = RuntimeError("ToR setup failed")
+        self.backend.load_table("tor0", [_vlb_entry()])
+        with self.assertLogs("openoptics.backends.tofino.backend", "ERROR") as logs:
+            with self.assertRaisesRegex(RuntimeError, "ToR setup failed"):
+                self.backend.finish_routing()
+        self.assertIn("OCS setup failed", logs.output[0])
+        self.assertFalse(self.backend._tors_deployed)
+
+    def test_deploy_routing_finishes_the_routing(self):
+        # BaseNetwork has to call the hook, or ToRs without entries never deploy.
+        from helpers import FakeBackend
+        from openoptics import OpticalRouting, OpticalTopo
+        from openoptics.Toolbox import BaseNetwork
+        backend = FakeBackend(nb_node=4)
+        with patch("openoptics.Toolbox.create_backend", return_value=backend):
+            net = BaseNetwork(name="t", backend="Mininet", nb_node=4,
+                              time_slice_duration_ms=128, use_webserver=False)
+        net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
+        with patch.object(backend, "finish_routing") as finish:
+            net.deploy_routing(OpticalRouting.routing_direct(net.get_topo()))
+        finish.assert_called_once_with()
 
     def test_entries_beyond_the_p4_table_size_are_refused_before_deploying(self):
         size = self.backend._p4_table_size(
@@ -525,6 +570,12 @@ class TestTofinoSetupScript(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "did not finish") as ctx:
             self.run_setup(output)
         self.assertIn("KeyError: 3", str(ctx.exception))
+
+    def test_marker_quoted_in_a_traceback_does_not_count(self):
+        output = ('  File "setup_tor.py", line 594\n'
+                  '    print(f"%s on {hostname}")\nSyntaxError: invalid syntax\n' % self.DONE)
+        with self.assertRaisesRegex(RuntimeError, "did not finish"):
+            self.run_setup(output)
 
     def test_ssh_failure_raises(self):
         with self.assertRaisesRegex(RuntimeError, "could not be run"):
