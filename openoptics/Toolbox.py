@@ -10,6 +10,7 @@
 
 import os
 import time
+from numbers import Integral
 
 import networkx as nx
 import openoptics.utils as utils
@@ -403,8 +404,9 @@ class BaseNetwork:
         try:
             self.start_monitor()
             self.activate_calendar_queue()
-            evolve_thread = threading.Thread(target=evolve)
-            evolve_thread.start()
+            thread = threading.Thread(target=evolve)
+            thread.start()
+            evolve_thread = thread  # only a started thread can be joined
             self.start_cli()
         finally:
             # Also on errors, as in start().
@@ -453,7 +455,7 @@ class BaseNetwork:
             )
 
         for port in (port1, port2):
-            if not 0 <= port < self.nb_link:
+            if not isinstance(port, Integral) or not 0 <= port < self.nb_link:
                 raise ValueError(
                     f"Invalid port {port}. Only ports 0 to {self.nb_link - 1} are valid with nb_link={self.nb_link}."
                 )

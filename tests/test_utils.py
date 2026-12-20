@@ -343,6 +343,7 @@ class TestWildcardArrivalWithNodeHop(unittest.TestCase):
         ]
         entry = TimeFlowEntry(dst=2, arrival_ts=None, hops=hops)
         result = utils.tor_table_routing_source(entry, nb_time_slices=3)
+        self.assertEqual(len(result), 3)
         for i, e in enumerate(result):
             self.assertEqual(e.action_params["hops"], [(0, i, 1), (1, utils.ANY, 2)])
 

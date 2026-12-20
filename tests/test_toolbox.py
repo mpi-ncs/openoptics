@@ -436,11 +436,15 @@ class TestConnectValidation(unittest.TestCase):
         self.net, _ = _make_net(nb_node=4, nb_link=2)
 
     def test_port_out_of_range_raises(self):
-        for ports in ({"port1": 2}, {"port2": 2}, {"port1": -1}):
+        for ports in ({"port1": 2}, {"port2": 2}, {"port1": -1}, {"port1": 0.5}):
             with self.subTest(ports=ports):
                 with self.assertRaisesRegex(ValueError, "port"):
                     self.net.connect(0, 0, 1, **ports)
         self.assertEqual(self.net.slice_to_topo.get(0, nx.DiGraph()).number_of_edges(), 0)
+
+    def test_numpy_integer_ports_are_accepted(self):
+        import numpy as np
+        self.assertTrue(self.net.connect(0, 0, 1, port1=np.int64(1), port2=np.int64(1)))
 
     def test_parallel_link_is_refused(self):
         self.assertTrue(self.net.connect(0, 0, 1, port1=0, port2=0))
