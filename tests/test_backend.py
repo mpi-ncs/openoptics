@@ -460,6 +460,47 @@ class TestTofinoConfigCheck(unittest.TestCase):
         self.assertIn("has 2 tor_ocs_port_pairs", message)
 
 
+def _slices(nb_node, nb_slices, circuits):
+    """slice_to_topo with the circuits {slice: [(node1, node2), ...]} on port 0."""
+    topo = {}
+    for ts in range(nb_slices):
+        topo[ts] = nx.DiGraph()
+        topo[ts].add_nodes_from(range(nb_node))
+        for node1, node2 in circuits.get(ts, []):
+            topo[ts].add_edge(node1, node2, port1=0, port2=0)
+    return topo
+
+
+class TestTofinoScheduleCheck(unittest.TestCase):
+    """Schedules that the setup script on the switch cannot load are refused locally."""
+
+    def backend(self, nb_node, nb_slices):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        backend = _tofino_backend(
+            tmp.name, _tofino_config([_logical_tor(i, i) for i in range(nb_node)]),
+            nb_node=nb_node)
+        backend._nb_time_slices = nb_slices
+        return backend
+
+    def test_uplink_without_any_circuit_is_refused(self):
+        backend = self.backend(nb_node=4, nb_slices=2)
+        with self.assertRaisesRegex(ValueError, "node 2 port 0 has none"):
+            backend.gen_schedule(_slices(4, 2, {0: [(0, 1)]}))
+
+    def test_more_guardband_slices_than_the_reset_table_holds_are_refused(self):
+        size = self.backend(2, 2)._p4_table_size(
+            "openoptics-tor/p4src/queue.p4", "tb_set_new_slice_for_p## P ##")
+        self.assertIsNotNone(size)
+        fits = self.backend(nb_node=2, nb_slices=2 * size)
+        fits.gen_schedule(_slices(2, 2 * size, {ts: [(0, 1)] for ts in range(0, 2 * size, 2)}))
+        nb_slices = 2 * (size + 1)
+        backend = self.backend(nb_node=2, nb_slices=nb_slices)
+        with self.assertRaisesRegex(ValueError, "needs %d entries" % (size + 1)):
+            backend.gen_schedule(
+                _slices(2, nb_slices, {ts: [(0, 1)] for ts in range(0, nb_slices, 2)}))
+
+
 class TestTofinoDeployTrigger(unittest.TestCase):
 
     def setUp(self):
@@ -514,6 +555,17 @@ class TestTofinoDeployTrigger(unittest.TestCase):
                 self.backend.finish_routing()
         self.assertIn("OCS setup failed", logs.output[0])
         self.assertFalse(self.backend._tors_deployed)
+
+    def test_retry_after_a_failed_deployment_starts_clean(self):
+        self.backend._deployer.deploy_tors.side_effect = RuntimeError("ToR setup failed")
+        self.backend.load_table("tor0", [_vlb_entry()])
+        with self.assertRaises(RuntimeError):
+            self.backend.finish_routing()
+        self.backend._deployer.deploy_tors.side_effect = None
+        self.backend.load_table("tor1", [_vlb_entry()])
+        self.backend.finish_routing()
+        self.assertEqual(self.tor_json(0)["source_routing_entries"], [])
+        self.assertEqual(len(self.tor_json(1)["source_routing_entries"]), 1)
 
     def test_deploy_routing_finishes_the_routing(self):
         # BaseNetwork has to call the hook, or ToRs without entries never deploy.

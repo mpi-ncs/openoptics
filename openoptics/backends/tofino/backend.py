@@ -890,6 +890,10 @@ class TofinoBackend(BackendBase):
         try:
             self._generate_and_deploy_tors()
         except Exception:
+            # A retry starts from a clean slate, not from this attempt's entries.
+            self._pending_tor_entries.clear()
+            self._pending_ip_to_dst_node.clear()
+            self._pending_cal_port.clear()
             # The OCS deployment runs in the background: collect it, so that it
             # is not left running and its own failure is not lost.
             try:
@@ -1164,6 +1168,17 @@ class TofinoBackend(BackendBase):
                         f"schedule.  Use guardband=True when generating the "
                         f"topology (e.g. opera(..., guardband=True))."
                     )
+                if all(dst == -1 for dst in column):
+                    # setup_tor.py cannot build queue windows for such a port.
+                    raise ValueError(
+                        f"Tofino backend needs a circuit on every uplink, but "
+                        f"node {node} port {port} has none in any time slice."
+                    )
+                # setup_tor.py adds one entry per guardband slice of the port.
+                self._check_table_fits(
+                    f"ToR {node} port {port}", "openoptics-tor/p4src/queue.p4",
+                    "tb_set_new_slice_for_p## P ##", column.count(-1),
+                )
 
         for out_dir in _DEPLOY_SUBDIRS:
             schedule_path = self._run_dir / out_dir / "schedule.txt"

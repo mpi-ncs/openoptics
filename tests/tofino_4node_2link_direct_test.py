@@ -53,98 +53,100 @@ def main():
         time_slice_duration_us=50,
         config_file=CONFIG_FILE,
     )
-
-    circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True, shuffle=False)
-    assert net.deploy_topo(circuits)
-    paths = OpticalRouting.routing_direct(net.get_topo())
-    assert net.deploy_routing(paths, routing_mode="Per-hop")
-
-    print()
-    print("=== Server check (bring up NICs, ensure IPs, install dummy ARP) ===")
-    results = net._backend.check_servers()
-    for tor_id, r in results.items():
-        status = "OK" if r["reachable"] else "UNREACHABLE"
-        if r["error"]:
-            print("  ToR %d (%s): %s -- %s" % (tor_id, r.get("mgmt_ip", "?"), status, r["error"]))
-        else:
-            nic_info = " on %s" % r["nic"] if r.get("nic") else ""
-            ip_status = "configured" if r["ip_configured"] else "MISSING"
-            if r.get("ip_added"):
-                ip_status = "ADDED"
-            print("  ToR %d (%s): %s, %s%s %s" % (tor_id, r.get("mgmt_ip"), status, r["host_ip"], nic_info, ip_status))
-
-    print()
-    print("=== Waiting for server NIC links to come up (max 60s) ===")
-    nic0 = results[0]["nic"]
-    nic1 = results[1]["nic"]
-    for attempt in range(30):
-        time.sleep(2)
-        state0 = net._backend.server_exec(0, f"cat /sys/class/net/{nic0}/operstate 2>&1").strip()
-        state1 = net._backend.server_exec(1, f"cat /sys/class/net/{nic1}/operstate 2>&1").strip()
-        print(f"  t={2*(attempt+1):2d}s  tor0:{nic0}={state0}  tor1:{nic1}={state1}")
-        if state0 == "up" and state1 == "up":
-            break
-
-    print()
-    print("=== Ping: ToR 0 -> ToR 1 ===")
-    dst_ip = net._backend._tor_to_ip[1]  # host_ip of ToR 1 in the config file
+    # Stop the switches also when a step below fails.
     try:
-        out = net._backend.server_exec(0, "ping -c 5 -W 2 %s 2>&1" % dst_ip)
-        print(out)
-    except Exception as e:
-        print("Error: %s" % e)
+        circuits = OpticalTopo.opera(nb_node=4, nb_link=2, guardband=True, shuffle=False)
+        assert net.deploy_topo(circuits)
+        paths = OpticalRouting.routing_direct(net.get_topo())
+        assert net.deploy_routing(paths, routing_mode="Per-hop")
 
-    print("=== Ping: ToR 1 -> ToR 0 ===")
-    src_ip = net._backend._tor_to_ip[0]  # host_ip of ToR 0 in the config file
-    try:
-        out = net._backend.server_exec(1, "ping -c 5 -W 2 %s 2>&1" % src_ip)
-        print(out)
-    except Exception as e:
-        print("Error: %s" % e)
+        print()
+        print("=== Server check (bring up NICs, ensure IPs, install dummy ARP) ===")
+        results = net._backend.check_servers()
+        for tor_id, r in results.items():
+            status = "OK" if r["reachable"] else "UNREACHABLE"
+            if r["error"]:
+                print("  ToR %d (%s): %s -- %s" % (tor_id, r.get("mgmt_ip", "?"), status, r["error"]))
+            else:
+                nic_info = " on %s" % r["nic"] if r.get("nic") else ""
+                ip_status = "configured" if r["ip_configured"] else "MISSING"
+                if r.get("ip_added"):
+                    ip_status = "ADDED"
+                print("  ToR %d (%s): %s, %s%s %s" % (tor_id, r.get("mgmt_ip"), status, r["host_ip"], nic_info, ip_status))
 
-    # Verify BOTH uplinks carry traffic by inspecting per-port TX counters via ucli.
-    print()
-    print("=== ucli pm show on tor switch (verify both uplinks TX) ===")
-    deployer = net._backend._deployer
-    tor_ssh = deployer._ssh_clients.get("tor0")
-    if tor_ssh:
-        chan = tor_ssh.invoke_shell()
-        chan.settimeout(2.0)
-        time.sleep(0.5)
-        try:
-            while True:
-                chan.recv(8192)
-        except Exception:
-            pass
-        chan.send("source /home/p4/bf-sde-9.12.0/set_sde.bash\n")
-        time.sleep(0.5)
-        chan.send("/home/p4/bf-sde-9.12.0/install/bin/bfshell\n")
-        time.sleep(2.0)
-        chan.send("ucli\n")
-        time.sleep(1.0)
-        chan.send("pm show\n")
-        time.sleep(3.0)
-        chan.send("exit\n")
-        time.sleep(0.5)
-        chan.send("exit\n")
-        time.sleep(0.5)
-        chan.send("exit\n")
-        out_buf = b""
-        end = time.time() + 5
-        while time.time() < end:
-            try:
-                data = chan.recv(8192)
-                if not data:
-                    break
-                out_buf += data
-            except Exception:
+        print()
+        print("=== Waiting for server NIC links to come up (max 60s) ===")
+        nic0 = results[0]["nic"]
+        nic1 = results[1]["nic"]
+        for attempt in range(30):
+            time.sleep(2)
+            state0 = net._backend.server_exec(0, f"cat /sys/class/net/{nic0}/operstate 2>&1").strip()
+            state1 = net._backend.server_exec(1, f"cat /sys/class/net/{nic1}/operstate 2>&1").strip()
+            print(f"  t={2*(attempt+1):2d}s  tor0:{nic0}={state0}  tor1:{nic1}={state1}")
+            if state0 == "up" and state1 == "up":
                 break
-        print(out_buf.decode(errors="replace"))
-        chan.close()
 
-    print()
-    print("=== Stopping ===")
-    net.stop_network()
+        print()
+        print("=== Ping: ToR 0 -> ToR 1 ===")
+        dst_ip = net._backend._tor_to_ip[1]  # host_ip of ToR 1 in the config file
+        try:
+            out = net._backend.server_exec(0, "ping -c 5 -W 2 %s 2>&1" % dst_ip)
+            print(out)
+        except Exception as e:
+            print("Error: %s" % e)
+
+        print("=== Ping: ToR 1 -> ToR 0 ===")
+        src_ip = net._backend._tor_to_ip[0]  # host_ip of ToR 0 in the config file
+        try:
+            out = net._backend.server_exec(1, "ping -c 5 -W 2 %s 2>&1" % src_ip)
+            print(out)
+        except Exception as e:
+            print("Error: %s" % e)
+
+        # Verify BOTH uplinks carry traffic by inspecting per-port TX counters via ucli.
+        print()
+        print("=== ucli pm show on tor switch (verify both uplinks TX) ===")
+        deployer = net._backend._deployer
+        tor_ssh = deployer._ssh_clients.get("tor0")
+        if tor_ssh:
+            chan = tor_ssh.invoke_shell()
+            chan.settimeout(2.0)
+            time.sleep(0.5)
+            try:
+                while True:
+                    chan.recv(8192)
+            except Exception:
+                pass
+            chan.send("source /home/p4/bf-sde-9.12.0/set_sde.bash\n")
+            time.sleep(0.5)
+            chan.send("/home/p4/bf-sde-9.12.0/install/bin/bfshell\n")
+            time.sleep(2.0)
+            chan.send("ucli\n")
+            time.sleep(1.0)
+            chan.send("pm show\n")
+            time.sleep(3.0)
+            chan.send("exit\n")
+            time.sleep(0.5)
+            chan.send("exit\n")
+            time.sleep(0.5)
+            chan.send("exit\n")
+            out_buf = b""
+            end = time.time() + 5
+            while time.time() < end:
+                try:
+                    data = chan.recv(8192)
+                    if not data:
+                        break
+                    out_buf += data
+                except Exception:
+                    break
+            print(out_buf.decode(errors="replace"))
+            chan.close()
+
+        print()
+        print("=== Stopping ===")
+    finally:
+        net.stop_network()
 
 
 if __name__ == "__main__":
