@@ -8,7 +8,9 @@
 # License text: Creative Commons NC BY SA 4.0
 # https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
+import copy
 import os
+import threading
 import time
 from numbers import Integral
 
@@ -109,6 +111,9 @@ class BaseNetwork:
         if arch_mode not in ("TO", "TA"):
             raise ValueError(f'Invalid arch_mode {arch_mode!r}. Use "TO" or "TA".')
         self.arch_mode = arch_mode
+        # Held for a whole topology change, so that the CLI and the
+        # traffic-aware update thread do not interleave theirs.
+        self.reconfig_lock = threading.RLock()
         self.calendar_queue_mode = 0 if arch_mode == "TO" else 1
 
         self.slice_to_topo = {}
@@ -368,8 +373,6 @@ class BaseNetwork:
         if self.nb_link != 1:
             raise ValueError("Traffic aware architecture only supports one link.")
 
-        import threading
-
         stop_event = threading.Event()
         errors = []
 
@@ -389,11 +392,11 @@ class BaseNetwork:
 
                         if prev_circuits != circuits:
                             prev_circuits = circuits
-                            self.pause_calendar_queue()
-
-                            if not self.deploy_topo(circuits, start_fresh=True):
-                                raise RuntimeError("Topology deployment failed.")
-                            self.activate_calendar_queue()
+                            with self.reconfig_lock:
+                                self.pause_calendar_queue()
+                                if not self.deploy_topo(circuits, start_fresh=True):
+                                    raise RuntimeError("Topology deployment failed.")
+                                self.activate_calendar_queue()
 
                     stop_event.wait(timeout=update_interval)
             except Exception as exc:
@@ -575,34 +578,31 @@ class BaseNetwork:
         nb_time_slices = len(kept.union(range(nb_time_slices_hint)))
         if nb_time_slices == 0:
             raise Exception("No time slices deployed.")
-        if self.nodes_created and nb_time_slices != self.nb_time_slices:
-            # The backend may refuse, so ask before changing anything.
-            self._backend.set_nb_time_slices(nb_time_slices)
-        self.nb_time_slices = nb_time_slices
 
-        if start_fresh:
-            self.slice_to_topo = {}
-
-        for time_slice, node1, node2, port1, port2 in circuits:
-            if node1 == -1 or node2 == -1:
-                # Placeholder for an empty time slice (e.g. guardband with no circuits)
-                continue
-            if not self.connect(time_slice, node1, node2, port1, port2):
+        # Nothing reaches the switches until the whole topology is accepted;
+        # a refused one leaves the network as it was.
+        previous = (copy.deepcopy(self.slice_to_topo), self.nb_time_slices)
+        try:
+            if not self._apply_circuits(circuits, start_fresh, nb_time_slices_hint):
+                self.slice_to_topo, self.nb_time_slices = previous
                 print("Topology deployment failed.")
                 return False
+            if self.nodes_created and nb_time_slices != previous[1]:
+                # The backend may refuse.
+                self._backend.set_nb_time_slices(nb_time_slices)
+            self.nb_time_slices = nb_time_slices
 
-        # Create empty DiGraphs for any time slices not yet populated
-        for ts in range(nb_time_slices_hint):
-            if ts not in self.slice_to_topo:
-                self.slice_to_topo[ts] = nx.DiGraph()
-                self.slice_to_topo[ts].add_nodes_from(range(self.nb_node))
+            if not self.nodes_created:
+                self.create_nodes()
+                self.nodes_created = True
+            else:
+                self.dashboard.update_topology(self.slice_to_topo)
 
-        if self.nodes_created:
-            self.dashboard.update_topology(self.slice_to_topo)
-
-        if not self.nodes_created:
-            self.create_nodes()
-            self.nodes_created = True
+            if hasattr(self._backend, 'gen_schedule'):
+                self._backend.gen_schedule(self.slice_to_topo)
+        except Exception:
+            self.slice_to_topo, self.nb_time_slices = previous
+            raise
 
         print("Deploying optical topologies...")
 
@@ -612,9 +612,25 @@ class BaseNetwork:
         )
         self.setup_ocs()
 
-        if hasattr(self._backend, 'gen_schedule'):
-            self._backend.gen_schedule(self.slice_to_topo)
+        return True
 
+    def _apply_circuits(self, circuits, start_fresh, nb_time_slices_hint) -> bool:
+        """Build ``slice_to_topo`` from *circuits*. False if one is refused."""
+        if start_fresh:
+            self.slice_to_topo = {}
+
+        for time_slice, node1, node2, port1, port2 in circuits:
+            if node1 == -1 or node2 == -1:
+                # Placeholder for an empty time slice (e.g. guardband with no circuits)
+                continue
+            if not self.connect(time_slice, node1, node2, port1, port2):
+                return False
+
+        # Create empty DiGraphs for any time slices not yet populated
+        for ts in range(nb_time_slices_hint):
+            if ts not in self.slice_to_topo:
+                self.slice_to_topo[ts] = nx.DiGraph()
+                self.slice_to_topo[ts].add_nodes_from(range(self.nb_node))
         return True
 
     def get_topo(self, time_slice=None) -> nx.Graph:
@@ -663,12 +679,15 @@ class BaseNetwork:
             {len(self.slice_to_topo.keys())} time slices found."
         )
 
-        for node1, node2, attr in nx.to_edgelist(self.slice_to_topo[0]):
-            port1, port2 = attr["port1"], attr["port2"]
-            assert port1 == 0 and port2 == 0, (
-                "Now control calendar queue only supports one link per node"
-            )
-            self.device_manager.set_active_queue(f"tor{node1}", node2)
+        topo = self.slice_to_topo[0]
+        for node in topo.nodes:
+            active = node  # without a circuit the node stays paused
+            for _, peer, attr in topo.out_edges(node, data=True):
+                assert attr["port1"] == 0 and attr["port2"] == 0, (
+                    "Now control calendar queue only supports one link per node"
+                )
+                active = peer
+            self.device_manager.set_active_queue(f"tor{node}", active)
 
     ##########################
     #        Routing         #

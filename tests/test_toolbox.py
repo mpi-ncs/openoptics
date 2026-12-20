@@ -629,5 +629,91 @@ class TestStartTrafficAware(unittest.TestCase):
         self.assertEqual(threading.active_count(), self.threads_before)
 
 
+# ---------------------------------------------------------------------------
+# BaseNetwork.deploy_topo() — a refused topology changes nothing
+# ---------------------------------------------------------------------------
+
+class TestRefusedTopologyChangesNothing(unittest.TestCase):
+
+    def setUp(self):
+        from openoptics import OpticalTopo
+        self.net, self.backend = _make_net(nb_node=4, nb_link=2)
+        self.assertTrue(self.net.deploy_topo(OpticalTopo.round_robin(nb_node=4)))
+        self.edges = {ts: sorted(g.edges) for ts, g in self.net.slice_to_topo.items()}
+        self.backend.loaded.clear()
+
+    def assert_unchanged(self):
+        self.assertEqual(self.net.nb_time_slices, 3)
+        self.assertEqual(
+            {ts: sorted(g.edges) for ts, g in self.net.slice_to_topo.items()}, self.edges)
+        self.assertEqual(self.backend.loaded, [])
+
+    def test_refused_circuit(self):
+        # The second circuit is a parallel link.
+        circuits = [(0, 0, 1, 0, 0), (0, 0, 1, 1, 1)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(self.net.deploy_topo(circuits, start_fresh=True))
+        self.assert_unchanged()
+
+    def test_invalid_circuit(self):
+        with self.assertRaises(ValueError):
+            self.net.deploy_topo([(0, 0, 1, 0, 0), (0, 2, 9, 0, 0)], start_fresh=True)
+        self.assert_unchanged()
+
+    def test_backend_refuses_the_schedule(self):
+        self.backend.gen_schedule = MagicMock(side_effect=ValueError("no guardband"))
+        with self.assertRaises(ValueError):
+            self.net.deploy_topo([(0, 0, 1, 0, 0)], start_fresh=True)
+        self.assert_unchanged()
+
+
+# ---------------------------------------------------------------------------
+# Traffic-aware calendar queues
+# ---------------------------------------------------------------------------
+
+class TestActivateCalendarQueue(unittest.TestCase):
+
+    def setUp(self):
+        from openoptics import OpticalTopo
+        self.net, _ = _make_net(nb_node=4, arch_mode="TA")
+        self.net.deploy_topo(OpticalTopo.static_topo(nb_node=4, nb_link=1))
+        self.net.device_manager = MagicMock()
+
+    def active(self):
+        return {c.args[0]: c.args[1]
+                for c in self.net.device_manager.set_active_queue.call_args_list}
+
+    def test_disconnected_nodes_are_paused(self):
+        node, peer = next(iter(self.net.slice_to_topo[0].edges))
+        self.net.activate_calendar_queue()
+        self.assertEqual(self.active()[f"tor{node}"], peer)
+        self.assertTrue(self.net.disconnect(0, node, peer))
+        self.net.activate_calendar_queue()
+        # Their queue to the old peer must not stay active.
+        self.assertEqual(self.active()[f"tor{node}"], node)
+        self.assertEqual(self.active()[f"tor{peer}"], peer)
+
+    def test_topology_update_waits_for_a_running_cli_change(self):
+        """The update thread holds off while the CLI is in the middle of a change."""
+        updated = threading.Event()
+
+        def topo_func(nb_node, nb_link, traffic_matrix, prev_circuits):
+            return [(0, 0, 2, 0, 0), (0, 1, 3, 0, 0)]
+
+        self.net.device_manager.get_device_metric.return_value = {}
+        self.net.start_monitor = MagicMock()
+        deploy = self.net.deploy_topo
+        self.net.deploy_topo = lambda *a, **k: (updated.set(), deploy(*a, **k))[1]
+
+        def cli():
+            self.assertFalse(updated.wait(0.3))   # held off by the lock
+            self.net.reconfig_lock.release()
+            self.assertTrue(updated.wait(5))
+
+        self.net.start_cli = cli
+        self.net.reconfig_lock.acquire()          # a CLI change is under way
+        self.net.start_traffic_aware(topo_func=topo_func, update_interval=60)
+
+
 if __name__ == "__main__":
     unittest.main()

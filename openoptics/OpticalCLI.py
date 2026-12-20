@@ -9,7 +9,17 @@
 # https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
 import cmd
+import functools
 import sys
+
+
+def _reconfigures(command):
+    """Run a CLI command that changes the topology as one uninterrupted change."""
+    @functools.wraps(command)
+    def locked(self, line):
+        with self.base_network.reconfig_lock:
+            return command(self, line)
+    return locked
 
 
 class OpticalCLI(cmd.Cmd):
@@ -85,6 +95,7 @@ class OpticalCLI(cmd.Cmd):
     # Topology commands
     # ------------------------------------------------------------------
 
+    @_reconfigures
     def do_connect(self, line):
         """Connect two nodes by reconfiguring OCS.
 
@@ -140,6 +151,7 @@ class OpticalCLI(cmd.Cmd):
         if self.base_network.arch_mode == "TA":
             self.base_network.activate_calendar_queue()
 
+    @_reconfigures
     def do_disconnect(self, line):
         """Disconnect two nodes by reconfiguring OCS.
 
