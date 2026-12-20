@@ -43,6 +43,22 @@ PLANTED = [
     "openoptics/dashboard/media/topos/graph_slices_x.png",
     "tutorials/core",
     "examples/out.csv",
+    # Where openoptics-gen-config writes when run next to the examples.
+    "examples/openoptics-tofino.toml",
+    "tutorials/openoptics-tofino.toml",
+    "tutorials/solutions/openoptics-tofino.toml",
+    # Inside a tree that a catch-all package-data glob and the Docker
+    # allowlist both cover, so only the specific ignore rules stop them.
+    "openoptics/backends/tofino/openoptics-tor/core",
+    "openoptics/backends/tofino/openoptics-tor/core.1234",
+    "openoptics/backends/tofino/openoptics-tor/debug.log",
+    "openoptics/backends/tofino/openoptics-tor/capture.pcap",
+    "openoptics/backends/tofino/openoptics-tor/id_rsa",
+    "openoptics/backends/tofino/openoptics-tor/server.pem",
+    "openoptics/backends/tofino/openoptics-tor/.env",
+    "openoptics/backends/tofino/openoptics-tor/CLAUDE.md",
+    "openoptics/backends/tofino/openoptics-tor/openoptics_tor",
+    "openoptics/backends/tofino/emulated-ocs/ocs",
     "CLAUDE.md",
     ".env",
     "stray_local_file.txt",
