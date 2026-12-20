@@ -7,7 +7,7 @@ In vanilla VLB, packets are first routed to an intermediate node selected random
 and then forwarded to the final destination node through a direct connection.
 You can use the :py:func:`openoptics.OpticalRouting.routing_vlb` function to configure VLB routing.
 The routing function does not choose the intermediate node: the source ToR picks an uplink at random for each packet.
-The exact rule, which is the same on the Mininet, ns-3 and Tofino backends, is described with the function.
+The exact rule, and how the backends differ in when the packet leaves, is described with the function.
 
 .. literalinclude:: ../../../examples/mininet_routing_vlb.py
    :language: python
