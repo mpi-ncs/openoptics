@@ -196,6 +196,10 @@ class TestWebAPI(unittest.TestCase):
             "metric_type": "queue_depth", "device": "tor0",
             "labels": {"queue": 7}, "value": 7, "timestep": 123456})
 
+    def test_history_refuses_a_since_beyond_sqlite_integers(self):
+        r = self.client.get(f"/api/epochs/{self.epoch.id}/metrics", params={"since": 10**30})
+        self.assertEqual(r.status_code, 422)
+
     def test_websocket_refuses_a_non_integer_epoch_id(self):
         from starlette.websockets import WebSocketDisconnect
         # assertNoLogs needs Python 3.10: log one marker and expect nothing else.

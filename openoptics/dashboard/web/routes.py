@@ -75,7 +75,7 @@ def api_epoch_metrics(
     epoch_id: int,
     metric_type: Optional[str] = None,
     device: Optional[str] = None,
-    since: Optional[int] = None,
+    since: Optional[int] = Query(None, ge=0, le=2**63 - 1),  # SQLite integer
     limit: Optional[int] = Query(None, ge=1),
 ):
     """Return samples for an epoch, grouped by ``(metric_type, device, labels)``.

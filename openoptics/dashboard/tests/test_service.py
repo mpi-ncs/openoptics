@@ -52,6 +52,16 @@ class TestDashboardService(unittest.TestCase):
         self.service.stop()
         self.assertEqual(self.rows(), 2)
 
+    def test_stop_returns_when_the_database_cannot_be_closed(self):
+        # BaseNetwork stops the backend after the dashboard: stop() must return.
+        def broken_close():
+            raise sqlite3.OperationalError("disk I/O error")
+        real_close, self.service.repo.close = self.service.repo.close, broken_close
+        self.addCleanup(real_close)
+        with self.assertLogs("openoptics.dashboard.service", "ERROR") as logs:
+            self.service.stop()
+        self.assertIn("closing the dashboard database", logs.output[0])
+
     def test_stop_with_a_collector_stuck_in_a_poll(self):
         """The repository is closed while the collector thread still runs;
         when its poll returns nothing is written and nothing raises."""

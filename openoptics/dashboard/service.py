@@ -138,7 +138,11 @@ class DashboardService:
                 except Exception:
                     log.exception("error closing event source %r", source)
         self._stop_web()
-        self.repo.close()
+        try:
+            self.repo.close()
+        except Exception:
+            # The caller still has a network to stop.
+            log.exception("error closing the dashboard database")
 
     # -- internals ------------------------------------------------------
 
