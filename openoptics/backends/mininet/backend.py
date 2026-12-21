@@ -339,6 +339,9 @@ class MininetBackend(BackendBase):
         "cal_port_slice_to_node":    "cal_port_slice_to_node",
     }
 
+    # The ToR draws a random byte to pick an uplink (random_value in tor.p4).
+    _RANDOM_VALUES = 256
+
     @classmethod
     def accepted_kwargs(cls) -> set:
         return {"link_delay_ms"}
@@ -358,6 +361,8 @@ class MininetBackend(BackendBase):
         self._ip_to_tor: dict = {}
         self._tor_switches: list = []  # list[SwitchHandle]
         self._optical_switches: list = []  # list[SwitchHandle]
+        self._nb_link: int = 0
+        self._calendar_queue_mode: int = 0
 
     # ------------------------------------------------------------------
     # BackendBase interface
@@ -482,6 +487,66 @@ class MininetBackend(BackendBase):
                 self._tor_switches.append(SwitchHandle(switch.name, switch.thrift_port))
             elif switch.switch_type() == "optical":
                 self._optical_switches.append(SwitchHandle(switch.name, switch.thrift_port))
+
+        self._nb_link = nb_link
+        self._calendar_queue_mode = calendar_queue_mode
+        self._load_random_to_uplink()
+
+    def _load_random_to_uplink(self) -> None:
+        """Let each ToR turn a random value into one of its uplinks.
+
+        A hop with ANY as port and slice leaves on an uplink picked uniformly
+        at random among all ``nb_link`` uplinks (same rule as the Tofino
+        backend's ``tb_random_to_port``).
+        """
+        entries = [
+            TableEntry(
+                table="random_to_uplink",
+                action="set_uplink",
+                match_keys={"random_value": value},
+                action_params={"uplink": value % self._nb_link},
+            )
+            for value in range(self._RANDOM_VALUES)
+        ]
+        for tor in self._tor_switches:
+            self.load_table(tor.name, entries)
+
+    def gen_schedule(self, slice_to_topo) -> None:
+        """Tell each ToR when every uplink has its next circuit.
+
+        Called on each topology deployment. A packet sent to a random uplink
+        waits in the calendar queue of that uplink's next circuit, so it is
+        never sent into a port that is dark in the current slice. An uplink
+        that never has a circuit gets no entry, and packets for it are dropped.
+
+        Skipped for traffic-aware networks: their calendar queues are per
+        destination, not per slice, and their routes have no random hop.
+        """
+        if self._calendar_queue_mode != 0:  # not TIME_BASED
+            return
+        slices = sorted(slice_to_topo)
+        for tor in self._tor_switches:
+            tor_id = int(tor.name[len("tor"):])
+            lit = {}  # uplink -> slices in which it has a circuit
+            for ts in slices:
+                if tor_id not in slice_to_topo[ts]:
+                    continue
+                for _, _, attr in slice_to_topo[ts].out_edges(tor_id, data=True):
+                    lit.setdefault(attr["port1"], []).append(ts)
+            entries = []
+            for uplink, lit_slices in lit.items():
+                for arrival_ts in slices:
+                    send_ts = next(
+                        (ts for ts in lit_slices if ts >= arrival_ts), lit_slices[0]
+                    )
+                    entries.append(TableEntry(
+                        table="cal_port_slice_to_port",
+                        action="to_calendar_q_table_action",
+                        match_keys={"uplink": uplink, "arrival_ts": arrival_ts},
+                        action_params={"egress_port": uplink, "send_ts": send_ts},
+                    ))
+            self.clear_table(tor.name, "cal_port_slice_to_port")
+            self.load_table(tor.name, entries)
 
     def get_switch(self, name: str) -> SwitchHandle:
         node = self._net.nameToNode[name]

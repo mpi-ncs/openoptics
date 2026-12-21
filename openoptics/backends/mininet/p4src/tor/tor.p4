@@ -349,6 +349,39 @@ control MyIngress(inout headers hdr,
         default_action = drop;
     }
 
+    // A hop whose slice and port are both 255 leaves on a random uplink.
+    // random_to_uplink maps a random byte to one of this ToR's uplinks
+    // (filled by the Mininet backend from nb_link, like tb_random_to_port on
+    // Tofino); cal_port_slice_to_port then queues the packet for the next
+    // slice in which that uplink has a circuit.
+    bit<8> random_value;
+
+    action set_uplink(port_t uplink) {
+        meta.time_flow_entry.send_port_or_node = uplink;
+    }
+
+    table random_to_uplink {
+        key = {
+            random_value : exact;
+        }
+        actions = {
+            set_uplink;
+        }
+        size = 256;
+    }
+
+    table cal_port_slice_to_port {
+        key = {
+            meta.time_flow_entry.send_port_or_node : exact; // send_port
+            arrival_time_slice : exact;
+        }
+        actions = {
+            to_calendar_q_table_action;
+            drop;
+        }
+        default_action = drop;
+    }
+
     table verify_desired_node {
         key = {
             meta.time_flow_entry.cur_node : exact;
@@ -422,7 +455,12 @@ control MyIngress(inout headers hdr,
                 if(per_hop_routing.apply().hit || hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING) {
 
                     //Send to calendar q for source routing and per-hop routing
-                    if (meta.time_flow_entry.send_time_slice == 255) { // Send to next node
+                    if (meta.time_flow_entry.send_time_slice == 255 &&
+                        meta.time_flow_entry.send_port_or_node == 255) { // Send to a random uplink
+                        random(random_value, 8w0, 8w255);
+                        random_to_uplink.apply();
+                        cal_port_slice_to_port.apply(); // Find the uplink's next circuit
+                    } else if (meta.time_flow_entry.send_time_slice == 255) { // Send to next node
                         cal_port_slice_to_node.apply(); // Find the next direct connection to next_node
                     } else { // send to port at time slice
                         to_calendar_q(send_time_slice = meta.time_flow_entry.send_time_slice,

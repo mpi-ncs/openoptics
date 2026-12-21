@@ -392,7 +392,7 @@ def setup_tor(pipe_id, tor_id):
     # ── Step 9c: Random port table (tb_random_to_port) ───────────────────────
     # Maps every random byte (0–255) to a port index via modular reduction,
     # giving a uniform distribution for any PORT_NUM.  Used by the generic
-    # send_port == 0xff sentinel (e.g. VLB with random=True).
+    # send_port == 0xff sentinel (e.g. VLB).
     tb_random_to_port = tor_pipe.Ingress.routing.tb_random_to_port
     for r in range(256):
         tb_random_to_port.add_with_set_random_port(

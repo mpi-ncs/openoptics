@@ -21,7 +21,7 @@ from openoptics.backends.base import warn_if_static_with_guardband
 from openoptics.dashboard import NullDashboard
 from openoptics.DeviceManager import DeviceManager
 from openoptics.OpticalCLI import OpticalCLI
-from openoptics.TimeFlowTable import Path, TimeFlowEntry
+from openoptics.TimeFlowTable import ANY, Path, TimeFlowEntry
 
 from typing import List, Union
 
@@ -776,6 +776,7 @@ class BaseNetwork:
         if arch_mode is None:
             arch_mode = self.arch_mode
 
+        paths = list(paths)  # read more than once below
         if routing_mode == "Source":
             cap = getattr(self._backend, "max_source_route_hops", None)
             if cap is not None:
@@ -793,6 +794,18 @@ class BaseNetwork:
                         f"(`routing_hoho(..., max_hop={cap})`) or switch to "
                         f"`routing_mode=\"Per-hop\"`."
                     )
+
+        if routing_mode == "Per-hop" and any(
+            step.step_type == "port" and step.send_port == ANY and step.send_ts == ANY
+            for path in paths for step in path.steps
+        ):
+            # Per-hop gives every ToR the first step only, so the ToR that a
+            # random hop reaches would draw another one instead of going on
+            # to the destination.
+            raise ValueError(
+                "These paths send to a random uplink (routing_vlb), which "
+                'needs the whole path in the packet: use routing_mode="Source".'
+            )
 
         # Load utility tables into ToR switches (ip_to_dst, arrive_at_dst, etc.)
         self.setup_nodes()

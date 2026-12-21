@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run Mininet backend tests
-        run: python3 .github/scripts/unittest_no_skips.py tests.test_backend.TestMininetBackendLinkBandwidth tests.test_backend.TestMininetLoadTable tests.test_backend.TestMininetHostsPerTor
+        run: python3 .github/scripts/unittest_no_skips.py tests.test_backend.TestMininetBackendLinkBandwidth tests.test_backend.TestMininetLoadTable tests.test_backend.TestMininetHostsPerTor tests.test_backend.TestMininetRandomUplinkTables tests.test_backend.TestMininetVlb
 
   dashboard-tests:
     runs-on: ubuntu-24.04

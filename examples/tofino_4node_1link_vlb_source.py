@@ -1,9 +1,8 @@
 """Example: 4-node / 1-uplink Tofino optical network with VLB + source routing.
 
-Uses deterministic VLB (routing_vlb with random=False): for slices without a
-direct link, the source ToR sends through a pre-selected port; the intermediate
-ToR forwards to the final destination.  The backend resolves the node-indexed
-second hop into concrete (port, slice) at table-generation time.
+For slices without a direct link, the source ToR picks a random uplink (here
+the only one); the intermediate ToR forwards to the final destination via
+cal_port_slice_to_node.
 """
 
 import logging
@@ -32,8 +31,7 @@ if __name__ == "__main__":
     circuits = OpticalTopo.opera(nb_node=nb_node, nb_link=nb_link, guardband=True)
     assert net.deploy_topo(circuits), "Topology deployment failed"
 
-    paths = OpticalRouting.routing_vlb(
-        net.get_topo(), tor_to_ocs_port=list(range(nb_link)))
+    paths = OpticalRouting.routing_vlb(net.get_topo())
     assert net.deploy_routing(paths, routing_mode="Source"), "Routing deployment failed"
 
     net.start()

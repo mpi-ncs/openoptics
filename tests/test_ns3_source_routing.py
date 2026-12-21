@@ -10,9 +10,8 @@
 #      stamps a single-hop header; the destination peels and delivers.
 #   2. HoHo 2-hop paths with routing_mode="Source" — exercises the
 #      intermediate-hop decrement + re-stamp logic.
-#   3. VLB 2-hop paths with routing_mode="Source" (both random=False and
-#      random=True) — exercises the node-type sentinel resolution (via
-#      cal_port_slice_to_node) AND the random-port sentinel (via
+#   3. VLB 2-hop paths with routing_mode="Source" — exercises the
+#      node-type sentinel resolution (via cal_port_slice_to_node) AND the random-port sentinel (via
 #      UniformRandomVariable).
 #
 # Plus a low-level serialization test for OpenOpticsSourceRouteHeader and
@@ -289,8 +288,8 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             "at least one intermediate ToR should have relayed SR traffic")
         self.assertEqual(backend._optical_switch.GetDropCount(), 0)
 
-    def test_vlb_deterministic_uses_node_type_hop(self):
-        """routing_vlb(random=False) produces 2-hop source-routes where
+    def test_vlb_uses_node_type_hop(self):
+        """routing_vlb produces 2-hop source-routes where
         the second hop is a node-type sentinel. The intermediate ToR
         must resolve it via cal_port_slice_to_node and forward."""
         from openoptics import OpticalRouting, OpticalTopo
@@ -299,7 +298,7 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             return OpticalTopo.round_robin(nb_node=4)
 
         def _routing(net):
-            return OpticalRouting.routing_vlb(net.get_topo(), net.tor_ocs_ports)
+            return OpticalRouting.routing_vlb(net.get_topo())
 
         backend = self._run(
             nb_node=4, topo_fn=_topo, routing_fn=_routing,
@@ -430,7 +429,7 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             drops, 1, "flag on should drop on cur_node mismatch")
 
     def test_vlb_random_sentinel_dispatches(self):
-        """routing_vlb(random=True) emits a random-port first hop:
+        """routing_vlb emits a random-port first hop:
         (ANY, ANY, ANY). The ingress
         ToR picks an uplink via UniformRandomVariable and sends in that
         uplink's next circuit."""
@@ -440,9 +439,7 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             return OpticalTopo.round_robin(nb_node=4)
 
         def _routing(net):
-            return OpticalRouting.routing_vlb(
-                net.get_topo(), net.tor_ocs_ports, random=True,
-            )
+            return OpticalRouting.routing_vlb(net.get_topo())
 
         backend = self._run(
             nb_node=4, topo_fn=_topo, routing_fn=_routing,
@@ -456,7 +453,7 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
         for tor_id in range(4):
             self.assertEqual(
                 backend._tor_switches[tor_id].GetDropCount(), 0,
-                f"tor{tor_id} had drops under VLB random=True")
+                f"tor{tor_id} had drops under VLB")
 
     def _vlb_all_to_all(self, circuits, *, nb_node, nb_link=1, **kw):
         """Random VLB, all-to-all UDP. Returns (backend, flows)."""

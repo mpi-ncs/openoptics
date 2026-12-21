@@ -1,16 +1,14 @@
 """ns-3 version of mininet_routing_vlb.py.
 
 Valiant Load Balancing. For every (src, dst) pair where no direct circuit
-exists in slice ``ts``, the source ToR picks a deterministic intermediate
-uplink and sends a 2-hop source-routed packet. The intermediate ToR's
+exists in slice ``ts``, the source ToR picks one of its uplinks at random
+and sends a 2-hop source-routed packet. The intermediate ToR's
 second hop is encoded as a **node-type** sentinel ``(send_ts=ANY,
 send_port_or_node=dst)``; at runtime the intermediate resolves that to a
-concrete ``(send_port, send_ts)`` via its ``cal_port_slice_to_node`` table
-— which the backend now populates (previously ignored).
+concrete ``(send_port, send_ts)`` via its ``cal_port_slice_to_node`` table.
 
-With ``random=False`` (the default used here), the intermediate selection
-is deterministic per ``ts``. For the randomised variant see
-``ns3_routing_vlb_random.py``.
+With one uplink per ToR, as here, the random choice has a single option.
+For a network with two uplinks see ``ns3_routing_vlb_random.py``.
 """
 
 from openoptics import Toolbox, OpticalTopo, OpticalRouting
@@ -30,7 +28,7 @@ if __name__ == "__main__":
     )
     circuits = OpticalTopo.round_robin(nb_node=nb_node)
     assert net.deploy_topo(circuits)
-    paths = OpticalRouting.routing_vlb(net.get_topo(), net.tor_ocs_ports)
+    paths = OpticalRouting.routing_vlb(net.get_topo())
     assert net.deploy_routing(paths, routing_mode="Source")
 
     # h0 and h2 are directly connected in one of the three slices. Packets that

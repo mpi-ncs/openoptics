@@ -23,7 +23,7 @@ import networkx as nx
 from helpers import FakeBackend
 from openoptics.Toolbox import BaseNetwork
 from openoptics.dashboard import NullDashboard
-from openoptics import OpticalRouting
+from openoptics import OpticalRouting, OpticalTopo
 
 
 class DashboardlessBackend(FakeBackend):
@@ -411,6 +411,47 @@ class TestUnitParameterResolution(unittest.TestCase):
     def test_guardband_default_is_25ms(self):
         net = self._make_with(time_slice_duration_us=50)
         self.assertEqual(net.guardband_us, 25_000)
+
+
+# ---------------------------------------------------------------------------
+# BaseNetwork.deploy_routing() — VLB needs Source routing
+# ---------------------------------------------------------------------------
+
+class TestVlbNeedsSourceRouting(unittest.TestCase):
+
+    def setUp(self):
+        self.backend = FakeBackend(nb_node=4)
+        with patch("openoptics.Toolbox.create_backend", return_value=self.backend):
+            self.net = BaseNetwork(name="t", backend="Mininet", nb_node=4,
+                                   time_slice_duration_ms=128, use_webserver=False)
+        self.net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
+        self.paths = OpticalRouting.routing_vlb(self.net.get_topo())
+
+    def test_per_hop_is_refused_before_anything_is_loaded(self):
+        loaded = len(self.backend.loaded)
+        with self.assertRaisesRegex(ValueError, 'routing_mode="Source"'):
+            self.net.deploy_routing(self.paths, routing_mode="Per-hop")
+        self.assertEqual(len(self.backend.loaded), loaded)
+
+    def test_source_is_accepted(self):
+        self.assertTrue(self.net.deploy_routing(self.paths, routing_mode="Source"))
+
+    def test_an_iterator_of_paths_deploys_like_a_list(self):
+        # The real backends cap source routes, and that check reads the paths too.
+        self.backend.max_source_route_hops = 3
+        for mode, paths in (("Source", self.paths),
+                            ("Per-hop", OpticalRouting.routing_direct(self.net.get_topo()))):
+            self.backend.loaded.clear()
+            self.assertTrue(self.net.deploy_routing(paths, routing_mode=mode))
+            from_list = list(self.backend.loaded)
+            self.assertTrue(from_list)
+            self.backend.loaded.clear()
+            self.assertTrue(self.net.deploy_routing(iter(paths), routing_mode=mode))
+            self.assertEqual(self.backend.loaded, from_list)
+
+    def test_per_hop_without_a_random_hop_is_accepted(self):
+        paths = OpticalRouting.routing_direct(self.net.get_topo())
+        self.assertTrue(self.net.deploy_routing(paths, routing_mode="Per-hop"))
 
 
 

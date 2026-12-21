@@ -343,6 +343,92 @@ class TestMininetLoadTable(unittest.TestCase):
         self.switch.cmd.assert_not_called()
 
 
+@unittest.skipUnless(HAS_MININET, "Mininet not installed")
+class TestMininetRandomUplinkTables(unittest.TestCase):
+    """The tables behind a hop with ANY as port and slice (random uplink)."""
+
+    def setUp(self):
+        from unittest.mock import MagicMock
+        from openoptics.backends.mininet.backend import MininetBackend
+        self.backend = MininetBackend()
+        self.backend._tor_switches = [SwitchHandle(f"tor{i}", 9091 + i) for i in range(4)]
+        self.backend._nb_link = 3
+        self.backend.load_table = MagicMock()
+        self.backend.clear_table = MagicMock()
+
+    def test_random_value_maps_to_every_uplink(self):
+        self.backend._load_random_to_uplink()
+        self.assertEqual(self.backend.load_table.call_count, 4)
+        entries = self.backend.load_table.call_args[0][1]
+        self.assertEqual([e.match_keys["random_value"] for e in entries], list(range(256)))
+        self.assertEqual([e.action_params["uplink"] for e in entries],
+                         [value % 3 for value in range(256)])
+
+    def test_uplink_waits_for_its_next_circuit(self):
+        # tor0 uplink 0 has a circuit in slices 0 and 2; uplink 1 in slice 3 only.
+        slice_to_topo = {ts: nx.DiGraph() for ts in range(4)}
+        slice_to_topo[0].add_edge(0, 1, port1=0, port2=0)
+        slice_to_topo[2].add_edge(0, 2, port1=0, port2=0)
+        slice_to_topo[3].add_edge(0, 3, port1=1, port2=0)
+        self.backend.gen_schedule(slice_to_topo)
+
+        self.backend.clear_table.assert_any_call("tor0", "cal_port_slice_to_port")
+        loaded = dict(call[0] for call in self.backend.load_table.call_args_list)
+        send_ts = {
+            (e.match_keys["uplink"], e.match_keys["arrival_ts"]):
+                (e.action_params["egress_port"], e.action_params["send_ts"])
+            for e in loaded["tor0"]
+        }
+        self.assertEqual(send_ts, {
+            (0, 0): (0, 0), (0, 1): (0, 2), (0, 2): (0, 2), (0, 3): (0, 0),
+            (1, 0): (1, 3), (1, 1): (1, 3), (1, 2): (1, 3), (1, 3): (1, 3),
+        })
+        self.assertEqual(loaded["tor1"], [])    # no uplink of tor1 sends in any slice
+
+
+_TOR_SWITCH = "/behavioral-model/targets/tor_switch/tor_switch"
+
+
+@unittest.skipUnless(
+    HAS_MININET and os.path.exists(_TOR_SWITCH) and os.geteuid() == 0,
+    "needs Mininet, the BMv2 tor_switch and root",
+)
+class TestMininetVlb(unittest.TestCase):
+    """VLB on a running Mininet network: no packet is sent into a dark port."""
+
+    def test_no_loss_across_guardband_slices(self):
+        import re
+        from openoptics import OpticalRouting, OpticalTopo, Toolbox
+
+        nb_node, nb_ping = 4, 12
+        net = Toolbox.BaseNetwork(
+            name="test_vlb", backend="Mininet", nb_node=nb_node,
+            time_slice_duration_ms=64, use_webserver=False,
+        )
+        try:
+            # Half of the slices have no circuit at all.
+            self.assertTrue(net.deploy_topo(
+                OpticalTopo.round_robin(nb_node=nb_node, guardband=True)))
+            paths = OpticalRouting.routing_vlb(net.get_topo())
+            self.assertTrue(net.deploy_routing(paths, routing_mode="Source"))
+
+            hosts = [net._backend._net.get(f"h{i}") for i in range(nb_node)]
+            # The interval is not a multiple of the slice, so packets arrive in
+            # every slice.
+            pings = [
+                src.popen(f"ping -i 0.21 -c {nb_ping} -W 4 {hosts[(i + 1) % nb_node].IP()}")
+                for i, src in enumerate(hosts)
+            ]
+            received = sum(
+                int(re.search(r"(\d+) received", ping.communicate()[0].decode()).group(1))
+                for ping in pings
+            )
+        finally:
+            net.stop_network()
+        # A first hop into a dark port, as before, loses about half of the packets.
+        self.assertGreaterEqual(received / (nb_ping * len(pings)), 0.9)
+
+
 class TestTofinoLoadTable(unittest.TestCase):
 
     def load(self, entry):

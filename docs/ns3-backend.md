@@ -514,7 +514,7 @@ Technique Notes:
   guardband only wastes time. `BaseNetwork` warns about it; set
   `guardband_us=0` (the default is 25 ms).
 - **Random VLB.** For the random first hop of
-  `routing_vlb(..., random=True)` the ToR draws one of all its uplinks
+  `routing_vlb` the ToR draws one of all its uplinks
   uniformly, whether or not it has a circuit at that moment, as the Tofino
   data plane does. The packet then waits for that uplink's next circuit, and
   is dropped (`NO_ROUTE`) if the uplink never has one. If the hop lands on

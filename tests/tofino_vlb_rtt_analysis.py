@@ -39,8 +39,7 @@ def main():
     try:
         circuits = OpticalTopo.opera(nb_node=4, nb_link=1, guardband=True)
         assert net.deploy_topo(circuits)
-        paths = OpticalRouting.routing_vlb(
-            net.get_topo(), tor_to_ocs_port=list(range(1)))
+        paths = OpticalRouting.routing_vlb(net.get_topo())
         assert net.deploy_routing(paths, routing_mode="Source")
 
         print()

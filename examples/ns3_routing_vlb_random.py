@@ -1,6 +1,7 @@
 """VLB with a randomised first hop.
 
-``routing_vlb(random=True)`` emits a source-routed first-hop sentinel
+For a slice without a direct circuit, ``routing_vlb`` emits a source-routed
+first-hop sentinel
 ``(cur_node=ANY, send_ts=ANY, send_port_or_node=ANY)`` meaning "the
 ingress ToR picks one of all its uplinks uniformly at random, with or
 without a circuit right now, and sends in that uplink's next circuit". The
@@ -8,8 +9,8 @@ intermediate ToR then uses the
 node-type second hop to resolve the route to the final destination via
 its ``cal_port_slice_to_node`` table.
 
-Contrast with ``ns3_routing_vlb.py`` where the first hop is deterministic
-per slice. Because the random choice is drawn from ns-3's
+Contrast with ``ns3_routing_vlb.py`` where each ToR has a single uplink
+to pick from. Because the random choice is drawn from ns-3's
 ``UniformRandomVariable``, two runs with the same ``seed`` and ``rng_run``
 (``BaseNetwork`` kwargs, both 1 by default) produce the same sequence of
 uplink choices — the simulation stays fully deterministic even with
@@ -35,9 +36,7 @@ if __name__ == "__main__":
     )
     circuits = OpticalTopo.opera(nb_node=nb_node, nb_link=nb_link)
     assert net.deploy_topo(circuits)
-    paths = OpticalRouting.routing_vlb(
-        net.get_topo(), net.tor_ocs_ports, random=True,
-    )
+    paths = OpticalRouting.routing_vlb(net.get_topo())
     assert net.deploy_routing(paths, routing_mode="Source")
 
     net.udp_traffic() \

@@ -5,6 +5,7 @@
       "id" : 0,
       "fields" : [
         ["arrival_time_slice_0", 8, false],
+        ["random_value_0", 8, false],
         ["tmp", 1, false],
         ["tmp_0", 1, false],
         ["tmp_1", 1, false],
@@ -333,7 +334,7 @@
       "id" : 0,
       "source_info" : {
         "filename" : "tor.p4",
-        "line" : 496,
+        "line" : 534,
         "column" : 8,
         "source_fragment" : "MyDeparser"
       },
@@ -348,7 +349,7 @@
       "id" : 0,
       "source_info" : {
         "filename" : "tor.p4",
-        "line" : 460,
+        "line" : 498,
         "column" : 48,
         "source_fragment" : "port_counter"
       },
@@ -363,7 +364,7 @@
       "id" : 0,
       "source_info" : {
         "filename" : "tor.p4",
-        "line" : 473,
+        "line" : 511,
         "column" : 4,
         "source_fragment" : "update_checksum( ..."
       },
@@ -449,26 +450,10 @@
       "primitives" : []
     },
     {
-      "name" : "MyIngress.drop",
+      "name" : "NoAction",
       "id" : 5,
       "runtime_data" : [],
-      "primitives" : [
-        {
-          "op" : "mark_to_drop",
-          "parameters" : [
-            {
-              "type" : "header",
-              "value" : "standard_metadata"
-            }
-          ],
-          "source_info" : {
-            "filename" : "tor.p4",
-            "line" : 173,
-            "column" : 8,
-            "source_fragment" : "mark_to_drop(standard_metadata)"
-          }
-        }
-      ]
+      "primitives" : []
     },
     {
       "name" : "MyIngress.drop",
@@ -493,8 +478,52 @@
       ]
     },
     {
-      "name" : "MyIngress.ts_to_slice",
+      "name" : "MyIngress.drop",
       "id" : 7,
+      "runtime_data" : [],
+      "primitives" : [
+        {
+          "op" : "mark_to_drop",
+          "parameters" : [
+            {
+              "type" : "header",
+              "value" : "standard_metadata"
+            }
+          ],
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 173,
+            "column" : 8,
+            "source_fragment" : "mark_to_drop(standard_metadata)"
+          }
+        }
+      ]
+    },
+    {
+      "name" : "MyIngress.drop",
+      "id" : 8,
+      "runtime_data" : [],
+      "primitives" : [
+        {
+          "op" : "mark_to_drop",
+          "parameters" : [
+            {
+              "type" : "header",
+              "value" : "standard_metadata"
+            }
+          ],
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 173,
+            "column" : 8,
+            "source_fragment" : "mark_to_drop(standard_metadata)"
+          }
+        }
+      ]
+    },
+    {
+      "name" : "MyIngress.ts_to_slice",
+      "id" : 9,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -543,7 +572,7 @@
     },
     {
       "name" : "MyIngress.write_dst",
-      "id" : 8,
+      "id" : 10,
       "runtime_data" : [
         {
           "name" : "dst_tor_in",
@@ -574,7 +603,7 @@
     },
     {
       "name" : "MyIngress.write_ssrr_header_0",
-      "id" : 9,
+      "id" : 11,
       "runtime_data" : [
         {
           "name" : "cur_node",
@@ -666,7 +695,7 @@
     },
     {
       "name" : "MyIngress.write_ssrr_header_1",
-      "id" : 10,
+      "id" : 12,
       "runtime_data" : [
         {
           "name" : "cur_node",
@@ -842,7 +871,7 @@
     },
     {
       "name" : "MyIngress.write_ssrr_header_2",
-      "id" : 11,
+      "id" : 13,
       "runtime_data" : [
         {
           "name" : "cur_node",
@@ -1087,7 +1116,7 @@
     },
     {
       "name" : "MyIngress.write_ssrr_header_3",
-      "id" : 12,
+      "id" : 14,
       "runtime_data" : [
         {
           "name" : "cur_node",
@@ -1401,7 +1430,7 @@
     },
     {
       "name" : "MyIngress.write_time_flow_entry",
-      "id" : 13,
+      "id" : 15,
       "runtime_data" : [
         {
           "name" : "cur_node",
@@ -1493,7 +1522,7 @@
     },
     {
       "name" : "MyIngress.to_calendar_q",
-      "id" : 14,
+      "id" : 16,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -1593,7 +1622,7 @@
     },
     {
       "name" : "MyIngress.to_calendar_q_table_action",
-      "id" : 15,
+      "id" : 17,
       "runtime_data" : [
         {
           "name" : "egress_port",
@@ -1688,8 +1717,135 @@
       ]
     },
     {
+      "name" : "MyIngress.to_calendar_q_table_action",
+      "id" : 18,
+      "runtime_data" : [
+        {
+          "name" : "egress_port",
+          "bitwidth" : 9
+        },
+        {
+          "name" : "send_time_slice",
+          "bitwidth" : 8
+        }
+      ],
+      "primitives" : [
+        {
+          "op" : "assign",
+          "parameters" : [
+            {
+              "type" : "field",
+              "value" : ["scalars", "metadata.send_time_slice"]
+            },
+            {
+              "type" : "runtime_data",
+              "value" : 1
+            }
+          ],
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 334,
+            "column" : 8,
+            "source_fragment" : "meta.send_time_slice = send_time_slice"
+          }
+        },
+        {
+          "op" : "assign",
+          "parameters" : [
+            {
+              "type" : "field",
+              "value" : ["standard_metadata", "egress_spec"]
+            },
+            {
+              "type" : "runtime_data",
+              "value" : 0
+            }
+          ],
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 335,
+            "column" : 8,
+            "source_fragment" : "standard_metadata.egress_spec = egress_port"
+          }
+        },
+        {
+          "op" : "assign",
+          "parameters" : [
+            {
+              "type" : "field",
+              "value" : ["ipv4", "ttl"]
+            },
+            {
+              "type" : "expression",
+              "value" : {
+                "type" : "expression",
+                "value" : {
+                  "op" : "&",
+                  "left" : {
+                    "type" : "expression",
+                    "value" : {
+                      "op" : "+",
+                      "left" : {
+                        "type" : "field",
+                        "value" : ["ipv4", "ttl"]
+                      },
+                      "right" : {
+                        "type" : "hexstr",
+                        "value" : "0xff"
+                      }
+                    }
+                  },
+                  "right" : {
+                    "type" : "hexstr",
+                    "value" : "0xff"
+                  }
+                }
+              }
+            }
+          ],
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 337,
+            "column" : 8,
+            "source_fragment" : "hdr.ipv4.ttl = hdr.ipv4.ttl -1"
+          }
+        }
+      ]
+    },
+    {
+      "name" : "MyIngress.set_uplink",
+      "id" : 19,
+      "runtime_data" : [
+        {
+          "name" : "uplink",
+          "bitwidth" : 8
+        }
+      ],
+      "primitives" : [
+        {
+          "op" : "assign",
+          "parameters" : [
+            {
+              "type" : "field",
+              "value" : ["userMetadata.time_flow_entry", "send_port_or_node"]
+            },
+            {
+              "type" : "runtime_data",
+              "value" : 0
+            }
+          ],
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 360,
+            "column" : 8,
+            "source_fragment" : "meta.time_flow_entry.send_port_or_node = uplink"
+          }
+        }
+      ]
+    },
+    {
       "name" : "MyIngress.send_to_host",
-      "id" : 16,
+      "id" : 20,
       "runtime_data" : [
         {
           "name" : "egress_port",
@@ -1711,7 +1867,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 362,
+            "line" : 395,
             "column" : 8,
             "source_fragment" : "meta.intermediateForward = 1"
           }
@@ -1730,7 +1886,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 363,
+            "line" : 396,
             "column" : 8,
             "source_fragment" : "standard_metadata.egress_spec = egress_port"
           }
@@ -1738,8 +1894,8 @@
       ]
     },
     {
-      "name" : "tor382",
-      "id" : 17,
+      "name" : "tor415",
+      "id" : 21,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -1771,7 +1927,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 383,
+            "line" : 416,
             "column" : 12,
             "source_fragment" : "hdr.oo_preamble.setValid()"
           }
@@ -1790,7 +1946,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 384,
+            "line" : 417,
             "column" : 6,
             "source_fragment" : "meta.intermediateForward = 0"
           }
@@ -1798,8 +1954,8 @@
       ]
     },
     {
-      "name" : "tor390",
-      "id" : 18,
+      "name" : "tor423",
+      "id" : 22,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -1824,8 +1980,8 @@
       ]
     },
     {
-      "name" : "tor394",
-      "id" : 19,
+      "name" : "tor427",
+      "id" : 23,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -1850,8 +2006,8 @@
       ]
     },
     {
-      "name" : "tor410",
-      "id" : 20,
+      "name" : "tor443",
+      "id" : 24,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -1864,7 +2020,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 410,
+            "line" : 443,
             "column" : 20,
             "source_fragment" : "hdr.ssrr_1_hop.setValid()"
           }
@@ -1883,7 +2039,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 411,
+            "line" : 444,
             "column" : 20,
             "source_fragment" : "hdr.ssrr_1_hop.cur_node = meta.time_flow_entry.cur_node"
           }
@@ -1902,7 +2058,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 412,
+            "line" : 445,
             "column" : 20,
             "source_fragment" : "hdr.ssrr_1_hop.send_port_or_node = meta.time_flow_entry.send_port_or_node"
           }
@@ -1921,7 +2077,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 413,
+            "line" : 446,
             "column" : 20,
             "source_fragment" : "hdr.ssrr_1_hop.send_time_slice = meta.time_flow_entry.send_time_slice"
           }
@@ -1929,8 +2085,8 @@
       ]
     },
     {
-      "name" : "tor416",
-      "id" : 21,
+      "name" : "tor449",
+      "id" : 25,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -1943,7 +2099,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 416,
+            "line" : 449,
             "column" : 16,
             "source_fragment" : "hdr.oo_preamble.setInvalid()"
           }
@@ -1971,7 +2127,7 @@
     },
     {
       "name" : "act",
-      "id" : 22,
+      "id" : 26,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2001,7 +2157,7 @@
     },
     {
       "name" : "act_0",
-      "id" : 23,
+      "id" : 27,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2030,8 +2186,8 @@
       ]
     },
     {
-      "name" : "tor422",
-      "id" : 24,
+      "name" : "tor455",
+      "id" : 28,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2058,7 +2214,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 422,
+            "line" : 455,
             "column" : 19,
             "source_fragment" : "per_hop_routing.apply().hit || hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING"
           }
@@ -2066,8 +2222,8 @@
       ]
     },
     {
-      "name" : "tor422_0",
-      "id" : 25,
+      "name" : "tor455_0",
+      "id" : 29,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2104,7 +2260,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 422,
+            "line" : 455,
             "column" : 19,
             "source_fragment" : "per_hop_routing.apply().hit || hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING"
           }
@@ -2112,8 +2268,38 @@
       ]
     },
     {
-      "name" : "tor433",
-      "id" : 26,
+      "name" : "tor460",
+      "id" : 30,
+      "runtime_data" : [],
+      "primitives" : [
+        {
+          "op" : "modify_field_rng_uniform",
+          "parameters" : [
+            {
+              "type" : "field",
+              "value" : ["scalars", "random_value_0"]
+            },
+            {
+              "type" : "hexstr",
+              "value" : "0x00"
+            },
+            {
+              "type" : "hexstr",
+              "value" : "0xff"
+            }
+          ],
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 460,
+            "column" : 24,
+            "source_fragment" : "random(random_value, 8w0, 8w255)"
+          }
+        }
+      ]
+    },
+    {
+      "name" : "tor471",
+      "id" : 31,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2126,7 +2312,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 433,
+            "line" : 471,
             "column" : 20,
             "source_fragment" : "mark_to_drop(standard_metadata)"
           }
@@ -2135,7 +2321,7 @@
     },
     {
       "name" : "act_1",
-      "id" : 27,
+      "id" : 32,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2165,7 +2351,7 @@
     },
     {
       "name" : "act_2",
-      "id" : 28,
+      "id" : 33,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2194,8 +2380,8 @@
       ]
     },
     {
-      "name" : "tor437",
-      "id" : 29,
+      "name" : "tor475",
+      "id" : 34,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2229,7 +2415,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 437,
+            "line" : 475,
             "column" : 20,
             "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING && ..."
           }
@@ -2237,8 +2423,8 @@
       ]
     },
     {
-      "name" : "tor437_0",
-      "id" : 30,
+      "name" : "tor475_0",
+      "id" : 35,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2265,7 +2451,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 437,
+            "line" : 475,
             "column" : 20,
             "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING && ..."
           }
@@ -2273,8 +2459,8 @@
       ]
     },
     {
-      "name" : "tor441",
-      "id" : 31,
+      "name" : "tor479",
+      "id" : 36,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2287,7 +2473,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 441,
+            "line" : 479,
             "column" : 20,
             "source_fragment" : "mark_to_drop(standard_metadata)"
           }
@@ -2295,8 +2481,8 @@
       ]
     },
     {
-      "name" : "tor447",
-      "id" : 32,
+      "name" : "tor485",
+      "id" : 37,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2309,7 +2495,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 447,
+            "line" : 485,
             "column" : 12,
             "source_fragment" : "mark_to_drop(standard_metadata)"
           }
@@ -2317,8 +2503,8 @@
       ]
     },
     {
-      "name" : "tor463",
-      "id" : 33,
+      "name" : "tor501",
+      "id" : 38,
       "runtime_data" : [],
       "primitives" : [
         {
@@ -2348,7 +2534,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 463,
+            "line" : 501,
             "column" : 27,
             "source_fragment" : "(bit<32>)standard_metadata.egress_port"
           }
@@ -2367,7 +2553,7 @@
           ],
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 463,
+            "line" : 501,
             "column" : 8,
             "source_fragment" : "port_counter.count((bit<32>)standard_metadata.egress_port)"
           }
@@ -2392,7 +2578,7 @@
           "id" : 0,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 377,
+            "line" : 410,
             "column" : 8,
             "source_fragment" : "ts_to_slice()"
           },
@@ -2403,25 +2589,25 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [7],
+          "action_ids" : [9],
           "actions" : ["MyIngress.ts_to_slice"],
           "base_default_next" : "node_3",
           "next_tables" : {
             "MyIngress.ts_to_slice" : "node_3"
           },
           "default_entry" : {
-            "action_id" : 7,
+            "action_id" : 9,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
           }
         },
         {
-          "name" : "tbl_tor382",
+          "name" : "tbl_tor415",
           "id" : 1,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 382,
+            "line" : 415,
             "column" : 35,
             "source_fragment" : "= TYPE_OpenOptics; ..."
           },
@@ -2432,14 +2618,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [17],
-          "actions" : ["tor382"],
+          "action_ids" : [21],
+          "actions" : ["tor415"],
           "base_default_next" : "MyIngress.ip_to_dst_node",
           "next_tables" : {
-            "tor382" : "MyIngress.ip_to_dst_node"
+            "tor415" : "MyIngress.ip_to_dst_node"
           },
           "default_entry" : {
-            "action_id" : 17,
+            "action_id" : 21,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -2468,7 +2654,7 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [8, 0],
+          "action_ids" : [10, 0],
           "actions" : ["MyIngress.write_dst", "NoAction"],
           "base_default_next" : "MyIngress.add_source_routing_entries",
           "next_tables" : {
@@ -2511,12 +2697,12 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [9, 10, 11, 12, 5, 1],
+          "action_ids" : [11, 12, 13, 14, 6, 1],
           "actions" : ["MyIngress.write_ssrr_header_0", "MyIngress.write_ssrr_header_1", "MyIngress.write_ssrr_header_2", "MyIngress.write_ssrr_header_3", "MyIngress.drop", "NoAction"],
           "base_default_next" : null,
           "next_tables" : {
-            "__HIT__" : "tbl_tor390",
-            "__MISS__" : "tbl_tor394"
+            "__HIT__" : "tbl_tor423",
+            "__MISS__" : "tbl_tor427"
           },
           "default_entry" : {
             "action_id" : 1,
@@ -2526,11 +2712,11 @@
           }
         },
         {
-          "name" : "tbl_tor390",
+          "name" : "tbl_tor423",
           "id" : 4,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 390,
+            "line" : 423,
             "column" : 45,
             "source_fragment" : "="
           },
@@ -2541,25 +2727,25 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [18],
-          "actions" : ["tor390"],
+          "action_ids" : [22],
+          "actions" : ["tor423"],
           "base_default_next" : "node_9",
           "next_tables" : {
-            "tor390" : "node_9"
+            "tor423" : "node_9"
           },
           "default_entry" : {
-            "action_id" : 18,
+            "action_id" : 22,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
           }
         },
         {
-          "name" : "tbl_tor394",
+          "name" : "tbl_tor427",
           "id" : 5,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 394,
+            "line" : 427,
             "column" : 45,
             "source_fragment" : "="
           },
@@ -2570,14 +2756,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [19],
-          "actions" : ["tor394"],
+          "action_ids" : [23],
+          "actions" : ["tor427"],
           "base_default_next" : "node_9",
           "next_tables" : {
-            "tor394" : "node_9"
+            "tor427" : "node_9"
           },
           "default_entry" : {
-            "action_id" : 19,
+            "action_id" : 23,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -2588,7 +2774,7 @@
           "id" : 6,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 366,
+            "line" : 399,
             "column" : 10,
             "source_fragment" : "arrive_at_dst"
           },
@@ -2606,7 +2792,7 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [16, 4],
+          "action_ids" : [20, 5],
           "actions" : ["MyIngress.send_to_host", "NoAction"],
           "base_default_next" : null,
           "next_tables" : {
@@ -2614,18 +2800,18 @@
             "__MISS__" : "MyIngress.per_hop_routing"
           },
           "default_entry" : {
-            "action_id" : 4,
+            "action_id" : 5,
             "action_const" : false,
             "action_data" : [],
             "action_entry_const" : false
           }
         },
         {
-          "name" : "tbl_tor410",
+          "name" : "tbl_tor443",
           "id" : 7,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 410,
+            "line" : 443,
             "column" : 20,
             "source_fragment" : "hdr.ssrr_1_hop.setValid(); ..."
           },
@@ -2636,25 +2822,25 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [20],
-          "actions" : ["tor410"],
-          "base_default_next" : "tbl_tor416",
+          "action_ids" : [24],
+          "actions" : ["tor443"],
+          "base_default_next" : "tbl_tor449",
           "next_tables" : {
-            "tor410" : "tbl_tor416"
+            "tor443" : "tbl_tor449"
           },
           "default_entry" : {
-            "action_id" : 20,
+            "action_id" : 24,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
           }
         },
         {
-          "name" : "tbl_tor416",
+          "name" : "tbl_tor449",
           "id" : 8,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 416,
+            "line" : 449,
             "column" : 16,
             "source_fragment" : "hdr.oo_preamble.setInvalid(); ..."
           },
@@ -2665,14 +2851,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [21],
-          "actions" : ["tor416"],
+          "action_ids" : [25],
+          "actions" : ["tor449"],
           "base_default_next" : null,
           "next_tables" : {
-            "tor416" : null
+            "tor449" : null
           },
           "default_entry" : {
-            "action_id" : 21,
+            "action_id" : 25,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -2707,7 +2893,7 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [13, 2],
+          "action_ids" : [15, 2],
           "actions" : ["MyIngress.write_time_flow_entry", "NoAction"],
           "base_default_next" : null,
           "next_tables" : {
@@ -2731,14 +2917,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [22],
+          "action_ids" : [26],
           "actions" : ["act"],
           "base_default_next" : "node_17",
           "next_tables" : {
             "act" : "node_17"
           },
           "default_entry" : {
-            "action_id" : 22,
+            "action_id" : 26,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -2754,25 +2940,25 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [23],
+          "action_ids" : [27],
           "actions" : ["act_0"],
           "base_default_next" : "node_17",
           "next_tables" : {
             "act_0" : "node_17"
           },
           "default_entry" : {
-            "action_id" : 23,
+            "action_id" : 27,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
           }
         },
         {
-          "name" : "tbl_tor422",
+          "name" : "tbl_tor455",
           "id" : 12,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 422,
+            "line" : 455,
             "column" : 19,
             "source_fragment" : "per_hop_routing.apply().hit || hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING"
           },
@@ -2783,25 +2969,25 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [24],
-          "actions" : ["tor422"],
+          "action_ids" : [28],
+          "actions" : ["tor455"],
           "base_default_next" : "node_20",
           "next_tables" : {
-            "tor422" : "node_20"
+            "tor455" : "node_20"
           },
           "default_entry" : {
-            "action_id" : 24,
+            "action_id" : 28,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
           }
         },
         {
-          "name" : "tbl_tor422_0",
+          "name" : "tbl_tor455_0",
           "id" : 13,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 422,
+            "line" : 455,
             "column" : 19,
             "source_fragment" : "per_hop_routing.apply().hit || hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING"
           },
@@ -2812,22 +2998,131 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [25],
-          "actions" : ["tor422_0"],
+          "action_ids" : [29],
+          "actions" : ["tor455_0"],
           "base_default_next" : "node_20",
           "next_tables" : {
-            "tor422_0" : "node_20"
+            "tor455_0" : "node_20"
           },
           "default_entry" : {
-            "action_id" : 25,
+            "action_id" : 29,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
+          }
+        },
+        {
+          "name" : "tbl_tor460",
+          "id" : 14,
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 460,
+            "column" : 24,
+            "source_fragment" : "random(random_value, 8w0, 8w255)"
+          },
+          "key" : [],
+          "match_type" : "exact",
+          "type" : "simple",
+          "max_size" : 1024,
+          "with_counters" : false,
+          "support_timeout" : false,
+          "direct_meters" : null,
+          "action_ids" : [30],
+          "actions" : ["tor460"],
+          "base_default_next" : "MyIngress.random_to_uplink",
+          "next_tables" : {
+            "tor460" : "MyIngress.random_to_uplink"
+          },
+          "default_entry" : {
+            "action_id" : 30,
+            "action_const" : true,
+            "action_data" : [],
+            "action_entry_const" : true
+          }
+        },
+        {
+          "name" : "MyIngress.random_to_uplink",
+          "id" : 15,
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 363,
+            "column" : 10,
+            "source_fragment" : "random_to_uplink"
+          },
+          "key" : [
+            {
+              "match_type" : "exact",
+              "name" : "random_value",
+              "target" : ["scalars", "random_value_0"],
+              "mask" : null
+            }
+          ],
+          "match_type" : "exact",
+          "type" : "simple",
+          "max_size" : 256,
+          "with_counters" : false,
+          "support_timeout" : false,
+          "direct_meters" : null,
+          "action_ids" : [19, 3],
+          "actions" : ["MyIngress.set_uplink", "NoAction"],
+          "base_default_next" : "MyIngress.cal_port_slice_to_port",
+          "next_tables" : {
+            "MyIngress.set_uplink" : "MyIngress.cal_port_slice_to_port",
+            "NoAction" : "MyIngress.cal_port_slice_to_port"
+          },
+          "default_entry" : {
+            "action_id" : 3,
+            "action_const" : false,
+            "action_data" : [],
+            "action_entry_const" : false
+          }
+        },
+        {
+          "name" : "MyIngress.cal_port_slice_to_port",
+          "id" : 16,
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 373,
+            "column" : 10,
+            "source_fragment" : "cal_port_slice_to_port"
+          },
+          "key" : [
+            {
+              "match_type" : "exact",
+              "name" : "meta.time_flow_entry.send_port_or_node",
+              "target" : ["userMetadata.time_flow_entry", "send_port_or_node"],
+              "mask" : null
+            },
+            {
+              "match_type" : "exact",
+              "name" : "arrival_time_slice",
+              "target" : ["scalars", "arrival_time_slice_0"],
+              "mask" : null
+            }
+          ],
+          "match_type" : "exact",
+          "type" : "simple",
+          "max_size" : 1024,
+          "with_counters" : false,
+          "support_timeout" : false,
+          "direct_meters" : null,
+          "action_ids" : [18, 8],
+          "actions" : ["MyIngress.to_calendar_q_table_action", "MyIngress.drop"],
+          "base_default_next" : "node_29",
+          "next_tables" : {
+            "MyIngress.to_calendar_q_table_action" : "node_29",
+            "MyIngress.drop" : "node_29"
+          },
+          "default_entry" : {
+            "action_id" : 8,
+            "action_const" : false,
+            "action_data" : [],
+            "action_entry_const" : false
           }
         },
         {
           "name" : "MyIngress.cal_port_slice_to_node",
-          "id" : 14,
+          "id" : 17,
           "source_info" : {
             "filename" : "tor.p4",
             "line" : 340,
@@ -2854,15 +3149,15 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [15, 6],
+          "action_ids" : [17, 7],
           "actions" : ["MyIngress.to_calendar_q_table_action", "MyIngress.drop"],
-          "base_default_next" : "node_25",
+          "base_default_next" : "node_29",
           "next_tables" : {
-            "MyIngress.to_calendar_q_table_action" : "node_25",
-            "MyIngress.drop" : "node_25"
+            "MyIngress.to_calendar_q_table_action" : "node_29",
+            "MyIngress.drop" : "node_29"
           },
           "default_entry" : {
-            "action_id" : 6,
+            "action_id" : 7,
             "action_const" : false,
             "action_data" : [],
             "action_entry_const" : false
@@ -2870,10 +3165,10 @@
         },
         {
           "name" : "tbl_to_calendar_q",
-          "id" : 15,
+          "id" : 18,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 428,
+            "line" : 466,
             "column" : 24,
             "source_fragment" : "to_calendar_q(send_time_slice = meta.time_flow_entry.send_time_slice, ..."
           },
@@ -2884,25 +3179,25 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [14],
+          "action_ids" : [16],
           "actions" : ["MyIngress.to_calendar_q"],
-          "base_default_next" : "node_25",
+          "base_default_next" : "node_29",
           "next_tables" : {
-            "MyIngress.to_calendar_q" : "node_25"
+            "MyIngress.to_calendar_q" : "node_29"
           },
           "default_entry" : {
-            "action_id" : 14,
+            "action_id" : 16,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
           }
         },
         {
-          "name" : "tbl_tor433",
-          "id" : 16,
+          "name" : "tbl_tor471",
+          "id" : 19,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 433,
+            "line" : 471,
             "column" : 20,
             "source_fragment" : "mark_to_drop(standard_metadata)"
           },
@@ -2913,14 +3208,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [26],
-          "actions" : ["tor433"],
-          "base_default_next" : "node_25",
+          "action_ids" : [31],
+          "actions" : ["tor471"],
+          "base_default_next" : "node_29",
           "next_tables" : {
-            "tor433" : "node_25"
+            "tor471" : "node_29"
           },
           "default_entry" : {
-            "action_id" : 26,
+            "action_id" : 31,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -2928,10 +3223,10 @@
         },
         {
           "name" : "MyIngress.verify_desired_node",
-          "id" : 17,
+          "id" : 20,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 352,
+            "line" : 385,
             "column" : 10,
             "source_fragment" : "verify_desired_node"
           },
@@ -2949,7 +3244,7 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [3],
+          "action_ids" : [4],
           "actions" : ["NoAction"],
           "base_default_next" : null,
           "next_tables" : {
@@ -2957,7 +3252,7 @@
             "__MISS__" : "tbl_act_2"
           },
           "default_entry" : {
-            "action_id" : 3,
+            "action_id" : 4,
             "action_const" : false,
             "action_data" : [],
             "action_entry_const" : false
@@ -2965,7 +3260,7 @@
         },
         {
           "name" : "tbl_act_1",
-          "id" : 18,
+          "id" : 21,
           "key" : [],
           "match_type" : "exact",
           "type" : "simple",
@@ -2973,14 +3268,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [27],
+          "action_ids" : [32],
           "actions" : ["act_1"],
-          "base_default_next" : "tbl_tor437",
+          "base_default_next" : "tbl_tor475",
           "next_tables" : {
-            "act_1" : "tbl_tor437"
+            "act_1" : "tbl_tor475"
           },
           "default_entry" : {
-            "action_id" : 27,
+            "action_id" : 32,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -2988,91 +3283,91 @@
         },
         {
           "name" : "tbl_act_2",
-          "id" : 19,
-          "key" : [],
-          "match_type" : "exact",
-          "type" : "simple",
-          "max_size" : 1024,
-          "with_counters" : false,
-          "support_timeout" : false,
-          "direct_meters" : null,
-          "action_ids" : [28],
-          "actions" : ["act_2"],
-          "base_default_next" : "tbl_tor437",
-          "next_tables" : {
-            "act_2" : "tbl_tor437"
-          },
-          "default_entry" : {
-            "action_id" : 28,
-            "action_const" : true,
-            "action_data" : [],
-            "action_entry_const" : true
-          }
-        },
-        {
-          "name" : "tbl_tor437",
-          "id" : 20,
-          "source_info" : {
-            "filename" : "tor.p4",
-            "line" : 437,
-            "column" : 20,
-            "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING && ..."
-          },
-          "key" : [],
-          "match_type" : "exact",
-          "type" : "simple",
-          "max_size" : 1024,
-          "with_counters" : false,
-          "support_timeout" : false,
-          "direct_meters" : null,
-          "action_ids" : [29],
-          "actions" : ["tor437"],
-          "base_default_next" : "node_31",
-          "next_tables" : {
-            "tor437" : "node_31"
-          },
-          "default_entry" : {
-            "action_id" : 29,
-            "action_const" : true,
-            "action_data" : [],
-            "action_entry_const" : true
-          }
-        },
-        {
-          "name" : "tbl_tor437_0",
-          "id" : 21,
-          "source_info" : {
-            "filename" : "tor.p4",
-            "line" : 437,
-            "column" : 20,
-            "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING && ..."
-          },
-          "key" : [],
-          "match_type" : "exact",
-          "type" : "simple",
-          "max_size" : 1024,
-          "with_counters" : false,
-          "support_timeout" : false,
-          "direct_meters" : null,
-          "action_ids" : [30],
-          "actions" : ["tor437_0"],
-          "base_default_next" : "node_31",
-          "next_tables" : {
-            "tor437_0" : "node_31"
-          },
-          "default_entry" : {
-            "action_id" : 30,
-            "action_const" : true,
-            "action_data" : [],
-            "action_entry_const" : true
-          }
-        },
-        {
-          "name" : "tbl_tor441",
           "id" : 22,
+          "key" : [],
+          "match_type" : "exact",
+          "type" : "simple",
+          "max_size" : 1024,
+          "with_counters" : false,
+          "support_timeout" : false,
+          "direct_meters" : null,
+          "action_ids" : [33],
+          "actions" : ["act_2"],
+          "base_default_next" : "tbl_tor475",
+          "next_tables" : {
+            "act_2" : "tbl_tor475"
+          },
+          "default_entry" : {
+            "action_id" : 33,
+            "action_const" : true,
+            "action_data" : [],
+            "action_entry_const" : true
+          }
+        },
+        {
+          "name" : "tbl_tor475",
+          "id" : 23,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 441,
+            "line" : 475,
+            "column" : 20,
+            "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING && ..."
+          },
+          "key" : [],
+          "match_type" : "exact",
+          "type" : "simple",
+          "max_size" : 1024,
+          "with_counters" : false,
+          "support_timeout" : false,
+          "direct_meters" : null,
+          "action_ids" : [34],
+          "actions" : ["tor475"],
+          "base_default_next" : "node_35",
+          "next_tables" : {
+            "tor475" : "node_35"
+          },
+          "default_entry" : {
+            "action_id" : 34,
+            "action_const" : true,
+            "action_data" : [],
+            "action_entry_const" : true
+          }
+        },
+        {
+          "name" : "tbl_tor475_0",
+          "id" : 24,
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 475,
+            "column" : 20,
+            "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING && ..."
+          },
+          "key" : [],
+          "match_type" : "exact",
+          "type" : "simple",
+          "max_size" : 1024,
+          "with_counters" : false,
+          "support_timeout" : false,
+          "direct_meters" : null,
+          "action_ids" : [35],
+          "actions" : ["tor475_0"],
+          "base_default_next" : "node_35",
+          "next_tables" : {
+            "tor475_0" : "node_35"
+          },
+          "default_entry" : {
+            "action_id" : 35,
+            "action_const" : true,
+            "action_data" : [],
+            "action_entry_const" : true
+          }
+        },
+        {
+          "name" : "tbl_tor479",
+          "id" : 25,
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 479,
             "column" : 20,
             "source_fragment" : "mark_to_drop(standard_metadata)"
           },
@@ -3083,25 +3378,25 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [31],
-          "actions" : ["tor441"],
+          "action_ids" : [36],
+          "actions" : ["tor479"],
           "base_default_next" : null,
           "next_tables" : {
-            "tor441" : null
+            "tor479" : null
           },
           "default_entry" : {
-            "action_id" : 31,
+            "action_id" : 36,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
           }
         },
         {
-          "name" : "tbl_tor447",
-          "id" : 23,
+          "name" : "tbl_tor485",
+          "id" : 26,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 447,
+            "line" : 485,
             "column" : 12,
             "source_fragment" : "mark_to_drop(standard_metadata)"
           },
@@ -3112,14 +3407,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [32],
-          "actions" : ["tor447"],
+          "action_ids" : [37],
+          "actions" : ["tor485"],
           "base_default_next" : null,
           "next_tables" : {
-            "tor447" : null
+            "tor485" : null
           },
           "default_entry" : {
-            "action_id" : 32,
+            "action_id" : 37,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -3133,7 +3428,7 @@
           "id" : 0,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 380,
+            "line" : 413,
             "column" : 12,
             "source_fragment" : "hdr.ipv4.isValid()"
           },
@@ -3148,7 +3443,7 @@
               }
             }
           },
-          "true_next" : "tbl_tor382",
+          "true_next" : "tbl_tor415",
           "false_next" : "node_9"
         },
         {
@@ -3156,7 +3451,7 @@
           "id" : 1,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 401,
+            "line" : 434,
             "column" : 12,
             "source_fragment" : "hdr.oo_preamble.isValid()"
           },
@@ -3172,14 +3467,14 @@
             }
           },
           "true_next" : "MyIngress.arrive_at_dst",
-          "false_next" : "tbl_tor447"
+          "false_next" : "tbl_tor485"
         },
         {
           "name" : "node_11",
           "id" : 2,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 405,
+            "line" : 438,
             "column" : 20,
             "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING && ..."
           },
@@ -3217,8 +3512,8 @@
               }
             }
           },
-          "true_next" : "tbl_tor410",
-          "false_next" : "tbl_tor416"
+          "true_next" : "tbl_tor443",
+          "false_next" : "tbl_tor449"
         },
         {
           "name" : "node_17",
@@ -3234,8 +3529,8 @@
               }
             }
           },
-          "true_next" : "tbl_tor422",
-          "false_next" : "tbl_tor422_0"
+          "true_next" : "tbl_tor455",
+          "false_next" : "tbl_tor455_0"
         },
         {
           "name" : "node_20",
@@ -3252,15 +3547,61 @@
             }
           },
           "true_next" : "node_21",
-          "false_next" : "tbl_tor433"
+          "false_next" : "tbl_tor471"
         },
         {
           "name" : "node_21",
           "id" : 5,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 425,
+            "line" : 458,
             "column" : 24,
+            "source_fragment" : "meta.time_flow_entry.send_time_slice == 255 && ..."
+          },
+          "expression" : {
+            "type" : "expression",
+            "value" : {
+              "op" : "and",
+              "left" : {
+                "type" : "expression",
+                "value" : {
+                  "op" : "==",
+                  "left" : {
+                    "type" : "field",
+                    "value" : ["userMetadata.time_flow_entry", "send_time_slice"]
+                  },
+                  "right" : {
+                    "type" : "hexstr",
+                    "value" : "0xff"
+                  }
+                }
+              },
+              "right" : {
+                "type" : "expression",
+                "value" : {
+                  "op" : "==",
+                  "left" : {
+                    "type" : "field",
+                    "value" : ["userMetadata.time_flow_entry", "send_port_or_node"]
+                  },
+                  "right" : {
+                    "type" : "hexstr",
+                    "value" : "0xff"
+                  }
+                }
+              }
+            }
+          },
+          "true_next" : "tbl_tor460",
+          "false_next" : "node_25"
+        },
+        {
+          "name" : "node_25",
+          "id" : 6,
+          "source_info" : {
+            "filename" : "tor.p4",
+            "line" : 463,
+            "column" : 31,
             "source_fragment" : "meta.time_flow_entry.send_time_slice == 255"
           },
           "expression" : {
@@ -3281,11 +3622,11 @@
           "false_next" : "tbl_to_calendar_q"
         },
         {
-          "name" : "node_25",
-          "id" : 6,
+          "name" : "node_29",
+          "id" : 7,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 437,
+            "line" : 475,
             "column" : 20,
             "source_fragment" : "hdr.oo_preamble.forward_type == TYPE_SOURCE_ROUTING"
           },
@@ -3304,11 +3645,11 @@
             }
           },
           "true_next" : "MyIngress.verify_desired_node",
-          "false_next" : "tbl_tor437_0"
+          "false_next" : "tbl_tor475_0"
         },
         {
-          "name" : "node_31",
-          "id" : 7,
+          "name" : "node_35",
+          "id" : 8,
           "expression" : {
             "type" : "expression",
             "value" : {
@@ -3321,7 +3662,7 @@
             }
           },
           "false_next" : null,
-          "true_next" : "tbl_tor441"
+          "true_next" : "tbl_tor479"
         }
       ]
     },
@@ -3330,18 +3671,18 @@
       "id" : 1,
       "source_info" : {
         "filename" : "tor.p4",
-        "line" : 457,
+        "line" : 495,
         "column" : 8,
         "source_fragment" : "MyEgress"
       },
-      "init_table" : "tbl_tor463",
+      "init_table" : "tbl_tor501",
       "tables" : [
         {
-          "name" : "tbl_tor463",
-          "id" : 24,
+          "name" : "tbl_tor501",
+          "id" : 27,
           "source_info" : {
             "filename" : "tor.p4",
-            "line" : 463,
+            "line" : 501,
             "column" : 8,
             "source_fragment" : "port_counter.count((bit<32>)standard_metadata.egress_port)"
           },
@@ -3352,14 +3693,14 @@
           "with_counters" : false,
           "support_timeout" : false,
           "direct_meters" : null,
-          "action_ids" : [33],
-          "actions" : ["tor463"],
+          "action_ids" : [38],
+          "actions" : ["tor501"],
           "base_default_next" : null,
           "next_tables" : {
-            "tor463" : null
+            "tor501" : null
           },
           "default_entry" : {
-            "action_id" : 33,
+            "action_id" : 38,
             "action_const" : true,
             "action_data" : [],
             "action_entry_const" : true
@@ -3376,7 +3717,7 @@
       "id" : 0,
       "source_info" : {
         "filename" : "tor.p4",
-        "line" : 473,
+        "line" : 511,
         "column" : 4,
         "source_fragment" : "update_checksum( ..."
       },
