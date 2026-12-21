@@ -39,6 +39,7 @@ class DashboardService:
         self.repo = Repository(self.config.db_path)
         self.broker = EventBroker(queue_size=self.config.live_queue_size)
         self.collectors: List[Collector] = []
+        self._event_sources: list = []
         self.epoch: Optional[Epoch] = None
 
         self._server = None  # uvicorn.Server
@@ -58,14 +59,18 @@ class DashboardService:
             self.begin_epoch()
         from openoptics.OpticalTopo import draw_topo  # lazy: heavy matplotlib import
 
-        fig = draw_topo(slice_to_topo)
+        # Not a pyplot figure: this also runs on background threads, where
+        # pyplot could pick a GUI backend when DISPLAY is set.
+        fig = draw_topo(
+            slice_to_topo,
+            max_slices=self.config.topo_max_slices,
+            max_cols=self.config.topo_max_cols,
+            use_pyplot=False,
+        )
         buffer = BytesIO()
-        fig.savefig(buffer, format="png", dpi=300, bbox_inches="tight")
-        try:
-            import matplotlib.pyplot as plt  # noqa: WPS433
-            plt.close(fig)
-        except Exception:
-            pass
+        fig.savefig(
+            buffer, format="png", dpi=self.config.topo_dpi, bbox_inches="tight"
+        )
 
         # One PNG per epoch, overwritten in place on every update. The
         # `?t=<ms>` query string cache-busts the browser so the overwritten
@@ -104,6 +109,7 @@ class DashboardService:
         if self.epoch is None:
             raise RuntimeError("begin_epoch() must be called before register_event_source()")
         source.bind(self.repo, self.broker, self.epoch.id)
+        self._event_sources.append(source)
 
     # -- lifecycle ------------------------------------------------------
 
@@ -115,11 +121,28 @@ class DashboardService:
     def stop(self) -> None:
         for c in self.collectors:
             try:
-                c.stop()
+                if c.stop() is False:
+                    # It drops its tick when the poll returns, and the closed
+                    # repository ignores late writes.
+                    log.warning(
+                        "collector %s is still busy; its last tick is dropped",
+                        c.name)
             except Exception:
                 log.exception("error stopping collector %s", c.name)
+        # Sources that buffer (the ns-3 sink) write what they still hold.
+        for source in self._event_sources:
+            close = getattr(source, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    log.exception("error closing event source %r", source)
         self._stop_web()
-        self.repo.close()
+        try:
+            self.repo.close()
+        except Exception:
+            # The caller still has a network to stop.
+            log.exception("error closing the dashboard database")
 
     # -- internals ------------------------------------------------------
 

@@ -115,16 +115,21 @@ html, body {
   border-radius: var(--radius);
   box-shadow: var(--shadow-sm);
   padding: 16px;
-  height: 42vh;
-  overflow: auto;           /* both axes scroll when needed */
+  max-height: 42vh;
+  overflow: auto;           /* rows of time slices scroll when needed */
   margin-bottom: 24px;
   text-align: center;
 }
 .topo-panel img {
-  height: 100%;
-  width: auto;              /* render at natural aspect ratio */
-  max-width: none;          /* override the browser's implicit constraint */
+  max-width: 100%;          /* the image is a grid of slices: fit its width */
+  height: auto;
   vertical-align: middle;
+}
+
+.history-note {
+  margin: 0 0 12px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
 }
 
 /* ───── metric cards ────────────────────────────────────────────── */

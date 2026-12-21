@@ -133,6 +133,7 @@ Or use the high-level topology generators:
 
 .. code-block:: python
 
+   # Two uplinks per node: build the network with nb_link=2 as well.
    circuits = OpticalTopo.opera(nb_node=8, nb_link=2)
    net.deploy_topo(circuits)
 

@@ -44,6 +44,7 @@ from openoptics.backends.ns3.traffic import (
     TcpTrafficGenerator,
     UdpFlowSpec,
     UdpTrafficGenerator,
+    validate_udp_client_packet_size,
 )
 
 
@@ -81,7 +82,8 @@ def _import_ns_quietly():
 
     cling writes directly to fd 2, bypassing ``sys.stderr``, so
     ``contextlib.redirect_stderr`` alone doesn't catch it. Dup the fd to a
-    temp file, run the import, then replay non-benign lines.
+    temp file, run the import, then replay non-benign lines — also when the
+    import fails, since they say why.
     """
     original_stderr_fd = os.dup(2)
     with tempfile.TemporaryFile(mode="w+b") as tmp:
@@ -93,9 +95,9 @@ def _import_ns_quietly():
             os.close(original_stderr_fd)
             tmp.seek(0)
             captured = tmp.read().decode(errors="replace")
-        for line in captured.splitlines(keepends=True):
-            if not any(p in line for p in _BENIGN_NS3_STDERR_PATTERNS):
-                sys.stderr.write(line)
+            for line in captured.splitlines(keepends=True):
+                if not any(p in line for p in _BENIGN_NS3_STDERR_PATTERNS):
+                    sys.stderr.write(line)
     return ns
 
 
@@ -111,6 +113,17 @@ DEFAULT_CQ_BUFFER_BYTES = 64_000_000
 
 _HOST_MTU_BYTES = 1500
 _UDP_IP_HEADER_BYTES = 28
+
+# Every dashboard snapshot is a database write, so the default cadence does
+# not follow slices shorter than this. An explicit snapshot_interval_us does.
+MIN_DEFAULT_SNAPSHOT_INTERVAL_US = 1_000
+
+# ns-3's own defaults (RngSeedManager).
+DEFAULT_SEED = 1
+DEFAULT_RNG_RUN = 1
+
+_FIRST_TRAFFIC_PORT = 9000
+_LAST_PORT = 65535
 
 
 def _positive_int(name: str, value) -> int:
@@ -142,7 +155,9 @@ class Ns3Backend(BackendBase):
             "ocs_link_delay_us",       # propagation delay on ToR<->OCS p2p links
             "cq_buffer_bytes",         # packet memory per ToR, shared by all its output ports
             "simulation_stop_s",       # max simulated seconds before run() returns
-            "snapshot_interval_us",    # dashboard sampling cadence, >= 1 (default = time_slice_duration_us)
+            "snapshot_interval_us",    # dashboard sampling cadence, >= 1 (default = time_slice_duration_us, but at least 1 ms)
+            "seed",                    # ns-3 RngSeedManager seed, >= 1 (default 1)
+            "rng_run",                 # ns-3 RngSeedManager run number, >= 0 (default 1)
             "verify_sr_cur_node",      # opt-in P4-style verify_desired_node for source-routed hops
             "admission_control",       # per-hop: skip to a later slice's entry when this one is full; no-op for source routing (warns)
         }
@@ -219,7 +234,13 @@ class Ns3Backend(BackendBase):
 
         # Traffic-gen apps pinned for lifetime of the run.
         self._traffic_apps: list = []
-        self._next_traffic_port: int = 9000
+        self._next_traffic_port: int = _FIRST_TRAFFIC_PORT
+        # (dst, port, protocol) of every listening app; a second bind aborts ns-3.
+        self._bound_ports: set = set()
+        self._taken_port_numbers: set = set()  # of _bound_ports, on any host
+        # (src_ip, dst_ip, dst_port, protocol) -> (bytes asked for, has it all
+        # arrived?) for flows of a fixed size. See _parse_flow_monitor_xml.
+        self._flow_requests: Dict[Tuple[str, str, int, str], tuple] = {}
 
     # ------------------------------------------------------------------
     # BackendBase interface
@@ -255,6 +276,10 @@ class Ns3Backend(BackendBase):
         self._nb_link = nb_link
         self._nb_time_slices = max(nb_time_slices, 1)
         self._slice_duration_us = int(time_slice_duration_us)
+        if self._slice_duration_us <= 0:
+            raise ValueError(
+                f"time_slice_duration_us must be positive, got {time_slice_duration_us!r}"
+            )
         self._cq_buffer_bytes = _positive_int(
             "cq_buffer_bytes",
             backend_kwargs.get("cq_buffer_bytes", DEFAULT_CQ_BUFFER_BYTES),
@@ -262,12 +287,25 @@ class Ns3Backend(BackendBase):
         self._simulation_stop_s = float(
             backend_kwargs.get("simulation_stop_s", 2.0)
         )
-        # Default dashboard sampling cadence is one snapshot per slice. Users
-        # can override for sub-slice fidelity or coarser stress-run sampling.
+        if not self._simulation_stop_s > 0:
+            raise ValueError(
+                f"simulation_stop_s must be positive, got "
+                f"{backend_kwargs['simulation_stop_s']!r}"
+            )
+        # Default dashboard sampling cadence is one snapshot per slice, but no
+        # more often than MIN_DEFAULT_SNAPSHOT_INTERVAL_US. Users can override
+        # for sub-slice fidelity or coarser stress-run sampling.
         self._snapshot_interval_us = _positive_int(
             "snapshot_interval_us",
-            backend_kwargs.get("snapshot_interval_us", int(time_slice_duration_us)),
+            backend_kwargs.get(
+                "snapshot_interval_us",
+                max(self._slice_duration_us, MIN_DEFAULT_SNAPSHOT_INTERVAL_US),
+            ),
         )
+        seed = _positive_int("seed", backend_kwargs.get("seed", DEFAULT_SEED))
+        rng_run = backend_kwargs.get("rng_run", DEFAULT_RNG_RUN)
+        if not isinstance(rng_run, int) or isinstance(rng_run, bool) or rng_run < 0:
+            raise ValueError(f"rng_run must be a non-negative integer, got {rng_run!r}")
 
         # Propagation delay: `link_delay_us` is the shorthand default for
         # both host<->tor and tor<->ocs links. Explicit per-link kwargs win.
@@ -305,6 +343,11 @@ class Ns3Backend(BackendBase):
                 "`openoptics-install-ns3`. Original error: " + repr(e)
             )
         self._ns = ns
+
+        # Always set, so an earlier network in this process leaves no trace.
+        # Each ToR draws from the stream numbered by its id.
+        ns.RngSeedManager.SetSeed(seed)
+        ns.RngSeedManager.SetRun(rng_run)
 
         # Before anything is built: with ``-W error`` the warnings raise, and
         # ns-3 aborts if a retry hands out the same addresses again.
@@ -819,10 +862,50 @@ class Ns3Backend(BackendBase):
         """
         return TcpTrafficGenerator(self, **defaults)
 
-    def _allocate_traffic_port(self) -> int:
+    def _allocate_traffic_port(self, avoid=()) -> int:
+        """Next free automatic port. ``avoid``: ports that flows still to be
+        installed ask for by number."""
         port = self._next_traffic_port
-        self._next_traffic_port += 1
+        while port in self._taken_port_numbers or port in avoid:
+            port += 1
+        if port > _LAST_PORT:
+            raise RuntimeError(
+                f"no traffic port left: the {_LAST_PORT - _FIRST_TRAFFIC_PORT + 1} "
+                f"automatic ports ({_FIRST_TRAFFIC_PORT}..{_LAST_PORT}) are used up"
+            )
+        self._next_traffic_port = port + 1
         return port
+
+    def _claim_port(self, dst: int, port: int, protocol: str) -> None:
+        """Reserve the listening port of a new flow, before any app exists."""
+        if not 0 < int(port) <= _LAST_PORT:
+            raise ValueError(f"port must be in 1..{_LAST_PORT}, got {port!r}")
+        key = (dst, int(port), protocol)
+        if key in self._bound_ports:
+            raise ValueError(
+                f"{protocol.upper()} port {port} on h{dst} is already used by "
+                f"another flow; give each flow to a host its own port"
+            )
+        self._bound_ports.add(key)
+        self._taken_port_numbers.add(int(port))
+
+    def _expect_flow(self, src: int, dst: int, port: int, protocol: str,
+                     size_bytes: int, all_arrived) -> None:
+        """Remember what a fixed-size flow has to deliver. ``all_arrived`` gets
+        the flow's received packet count and says whether that is all of it."""
+        key = (self._host_iface_addrs[src], self._host_iface_addrs[dst],
+               int(port), protocol)
+        self._flow_requests[key] = (int(size_bytes), all_arrived)
+
+    def _expect_sink_bytes(self, src: int, dst: int, port: int, protocol: str,
+                           size_bytes: int, sink_app) -> None:
+        if size_bytes <= 0:
+            return  # unlimited: runs until stop_s
+        sink = sink_app.Get(0).GetObject[self._ns.PacketSink]()
+        self._expect_flow(
+            src, dst, port, protocol, size_bytes,
+            lambda _rx_packets: int(sink.GetTotalRx()) >= size_bytes,
+        )
 
     def install_udp_flow(
         self,
@@ -878,6 +961,7 @@ class Ns3Backend(BackendBase):
             raise ValueError("max_bytes must be non-negative")
         if int(send_size_bytes) <= 0:
             raise ValueError("send_size_bytes must be positive")
+        self._claim_port(dst, port, "tcp")
 
         protocol = "ns3::TcpSocketFactory"
         sink = ns.PacketSinkHelper(
@@ -899,6 +983,7 @@ class Ns3Backend(BackendBase):
         source_app.Stop(ns.Seconds(stop_s))
 
         self._traffic_apps.extend([sink_app, source_app])
+        self._expect_sink_bytes(src, dst, port, "tcp", int(max_bytes), sink_app)
         return sink_app, source_app
 
     def install_onoff_flow(
@@ -934,6 +1019,7 @@ class Ns3Backend(BackendBase):
             self._warn_if_udp_packet_too_big(src, dst, int(packet_size_bytes))
         else:
             raise ValueError("protocol must be 'tcp' or 'udp'")
+        self._claim_port(dst, port, protocol_name)
 
         sink = ns.PacketSinkHelper(
             factory, self._traffic_bind_address(port)
@@ -955,6 +1041,9 @@ class Ns3Backend(BackendBase):
         source_app.Stop(ns.Seconds(stop_s))
 
         self._traffic_apps.extend([sink_app, source_app])
+        self._expect_sink_bytes(
+            src, dst, port, protocol_name, int(max_bytes), sink_app
+        )
         return sink_app, source_app
 
     def install_udp_echo_flow(
@@ -1005,6 +1094,9 @@ class Ns3Backend(BackendBase):
         if ns is None:
             raise RuntimeError("traffic installer called before setup()")
         self._validate_traffic_endpoints(src, dst)
+        if not echo:
+            validate_udp_client_packet_size(packet_size_bytes)
+        self._claim_port(dst, port, "udp")
         self._warn_if_udp_packet_too_big(src, dst, int(packet_size_bytes))
 
         server = (
@@ -1032,6 +1124,10 @@ class Ns3Backend(BackendBase):
         client_app.Stop(ns.Seconds(stop_s))
 
         self._traffic_apps.extend([server_app, client_app])
+        self._expect_flow(
+            src, dst, port, "udp", int(num_packets) * int(packet_size_bytes),
+            lambda rx_packets, n=int(num_packets): rx_packets >= n,
+        )
         return server_app, client_app
 
     def _validate_traffic_endpoints(self, src: int, dst: int) -> None:
@@ -1139,10 +1235,10 @@ class Ns3Backend(BackendBase):
                 delay_avg = parse_t(flow_xml.get("delaySum")) / rx
                 delay_min = parse_t(flow_xml.get("minDelay"))
                 delay_max = parse_t(flow_xml.get("maxDelay"))
-                fct_s = max(0.0, t_last_rx - t_first_tx)
+                elapsed_s = max(0.0, t_last_rx - t_first_tx)
             else:
                 delay_avg = delay_min = delay_max = float("nan")
-                fct_s = float("nan")
+                elapsed_s = float("nan")
                 t_first_rx = t_last_rx = float("nan")
             if rx > 1:
                 jitter_avg = parse_t(flow_xml.get("jitterSum")) / (rx - 1)
@@ -1154,6 +1250,10 @@ class Ns3Backend(BackendBase):
             src_ip, dst_ip, src_port, dst_port, proto = five_tuple.get(
                 flow_id, ("", "", 0, 0, "")
             )
+            size_bytes, all_arrived = self._flow_requests.get(
+                (src_ip, dst_ip, dst_port, proto), (None, None)
+            )
+            completed = None if all_arrived is None else bool(all_arrived(rx))
             fs = FlowStats(
                 src_ip=src_ip,
                 dst_ip=dst_ip,
@@ -1169,7 +1269,10 @@ class Ns3Backend(BackendBase):
                 delay_min_s=delay_min,
                 delay_max_s=delay_max,
                 jitter_avg_s=jitter_avg,
-                fct_s=fct_s,
+                fct_s=elapsed_s if completed else None,
+                elapsed_s=elapsed_s,
+                size_bytes=size_bytes,
+                completed=completed,
                 throughput_bps=throughput_bps,
                 switch_drops=drops.get(
                     (src_ip, dst_ip, src_port, dst_port,

@@ -352,6 +352,27 @@ class ConfigAndCleanupTests(NetTest):
                     with self.assertRaisesRegex(ValueError, name):
                         make_net(round_robin(4), nb_node=4, **{name: bad})
 
+    def test_bad_durations_are_rejected_before_ns3_aborts(self):
+        for name, bad in (("simulation_stop_s", 0), ("simulation_stop_s", -1.0),
+                          ("time_slice_duration_us", 0),
+                          ("time_slice_duration_us", -5)):
+            with self.subTest(name=name, bad=bad):
+                with self.assertRaisesRegex(ValueError, name):
+                    make_net(round_robin(4), nb_node=4, **{name: bad})
+
+    def test_default_snapshot_interval_is_at_least_a_millisecond(self):
+        """One snapshot per 100 us slice made a 0.5 s run take minutes."""
+        for slice_us, given, expect in ((100, None, 1_000), (5_000, None, 5_000),
+                                        (100, 100, 100)):
+            with self.subTest(slice_us=slice_us, given=given):
+                kw = {} if given is None else {"snapshot_interval_us": given}
+                net = make_net(round_robin(4), nb_node=4,
+                               time_slice_duration_us=slice_us, **kw)
+                try:
+                    self.assertEqual(net._backend._snapshot_interval_us, expect)
+                finally:
+                    net.stop_network()
+
     def test_default_buffer_is_64_mb_and_can_be_changed(self):
         net = make_net(round_robin(4), nb_node=4)
         self.assertEqual(net._backend._cq_buffer_bytes, 64_000_000)

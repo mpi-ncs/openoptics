@@ -14,13 +14,12 @@ broadcasts it to live WebSocket subscribers via the broker.
 """
 from __future__ import annotations
 
-import itertools
 import threading
 import time
 from typing import Optional
 
 from ..broker import EventBroker
-from ..events import MetricSample
+from ..events import MetricSample, elapsed_us
 from ..storage.repository import Repository
 
 METRIC_TYPE = "ta_reconfig"
@@ -32,19 +31,26 @@ class ReconfigEventPublisher:
         self._broker: Optional[EventBroker] = None
         self._epoch_id: Optional[int] = None
         self._lock = threading.Lock()
-        self._counter = itertools.count()
+        self._epoch_start = time.time()
+        self._last_timestep = -1
 
     def bind(self, repo: Repository, broker: EventBroker, epoch_id: int) -> None:
         self._repo = repo
         self._broker = broker
         self._epoch_id = epoch_id
+        epoch = repo.get_epoch(epoch_id)
+        if epoch is not None:
+            self._epoch_start = epoch.created_at
 
     def emit(self, switch_name: str, qid: int) -> None:
         if self._repo is None or self._broker is None or self._epoch_id is None:
             # Dashboard inactive (NullDashboard path) — silently no-op.
             return
         with self._lock:
-            timestep = next(self._counter)
+            # Microseconds since the epoch began; strictly increasing so
+            # events of the same instant keep their order.
+            timestep = max(elapsed_us(self._epoch_start), self._last_timestep + 1)
+            self._last_timestep = timestep
         sample = MetricSample(
             metric_type=METRIC_TYPE,
             device=switch_name,

@@ -154,7 +154,9 @@ def run_scenario(s: Scenario, flow_size_bytes: int) -> dict:
             out["throughput_mbps"].append(stats.throughput_bps / 1e6)
             out["delay_avg_ms"].append(stats.delay_avg_s * 1e3)
             out["delay_max_ms"].append(stats.delay_max_s * 1e3)
-            out["fct_ms"].append(stats.fct_s * 1e3)
+            # fct_s is None for a flow that did not complete.
+            out["fct_ms"].append(
+                float("nan") if stats.fct_s is None else stats.fct_s * 1e3)
         return out
     finally:
         try:

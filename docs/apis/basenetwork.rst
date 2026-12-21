@@ -23,3 +23,5 @@ User APIs
    BaseNetwork.activate_calendar_queue
    BaseNetwork.pause_calendar_queue
    BaseNetwork.get_topo
+   BaseNetwork.udp_traffic
+   BaseNetwork.tcp_traffic

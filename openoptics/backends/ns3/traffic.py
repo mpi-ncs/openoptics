@@ -10,11 +10,28 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from math import ceil, floor
 import re
+import warnings
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 
 Number = Union[int, float]
 RateValue = Union[str, Number]
+
+# Payload limits of ns-3's UdpClient: its sequence number and timestamp need
+# 12 bytes, and a UDP datagram holds at most 65507.
+UDP_CLIENT_MIN_PACKET_BYTES = 12
+UDP_CLIENT_MAX_PACKET_BYTES = 65507
+
+
+def validate_udp_client_packet_size(packet_size_bytes: int) -> None:
+    """Outside these limits ns-3 aborts the process instead of raising."""
+    if not (UDP_CLIENT_MIN_PACKET_BYTES <= int(packet_size_bytes)
+            <= UDP_CLIENT_MAX_PACKET_BYTES):
+        raise ValueError(
+            f"packet_size_bytes of a one-way UDP flow must be in "
+            f"{UDP_CLIENT_MIN_PACKET_BYTES}..{UDP_CLIENT_MAX_PACKET_BYTES}, "
+            f"got {packet_size_bytes!r}"
+        )
 
 
 _BITRATE_UNITS = {
@@ -183,8 +200,14 @@ class FlowStats:
     """Per-flow end-to-end stats from ns-3's ``FlowMonitor``.
 
     All times are seconds; ``nan`` is used where a quantity is undefined
-    (e.g. delays when nothing was received). ``fct_s`` is the flow
-    completion time (``timeLastRxPacket - timeFirstTxPacket``).
+    (e.g. delays when nothing was received).
+
+    ``size_bytes`` is the payload the flow was asked to send, or ``None`` if
+    it had no fixed size (it runs until its stop time). ``completed`` says
+    whether all of it arrived before the run ended; ``None`` without a fixed
+    size. ``fct_s`` is the flow completion time and ``None`` unless the flow
+    completed. ``elapsed_s`` is ``timeLastRxPacket - timeFirstTxPacket``
+    whether it completed or not; for a completed flow the two are equal.
 
     ``undelivered_packets`` is everything sent but not received: dropped, or
     still queued when the run ended. ``lost_packets`` is FlowMonitor's own
@@ -208,9 +231,12 @@ class FlowStats:
     delay_min_s: float
     delay_max_s: float
     jitter_avg_s: float
-    fct_s: float
+    fct_s: Optional[float]
     throughput_bps: float
     switch_drops: Mapping[str, int] = field(default_factory=dict)
+    elapsed_s: float = float("nan")
+    size_bytes: Optional[int] = None
+    completed: Optional[bool] = None
 
     @property
     def undelivered_packets(self) -> int:
@@ -302,10 +328,51 @@ class _TrafficBuilderBase:
             return start_s + int(num_packets) * interval_s
         return float(getattr(self._backend, "_simulation_stop_s", start_s + 1.0))
 
+    def _warn_if_cut_short(
+        self,
+        *,
+        protocol: str,
+        src: int,
+        dst: int,
+        name: Optional[str],
+        start_s: float,
+        stop_s: float,
+        needs_s: Optional[float] = None,
+        fits: str = "",
+    ) -> None:
+        """Warn about a flow that cannot start, or cannot send everything
+        (``needs_s`` seconds of sending), before it or the simulation stops.
+        ``fits`` says how much it can send."""
+        sim_stop = getattr(self._backend, "_simulation_stop_s", None)
+        end, limit = stop_s, f"its stop_s={stop_s:g}"
+        if sim_stop is not None and float(sim_stop) < stop_s:
+            end, limit = float(sim_stop), f"simulation_stop_s={float(sim_stop):g}"
+        label = f"{protocol.upper()} flow {name!r}" if name else f"{protocol.upper()} flow"
+        label = f"[ns3] {label} h{src} -> h{dst}"
+        if start_s >= end:
+            problem = f"will never start: start_s={start_s:g} is not before {limit}"
+        elif needs_s is not None and start_s + needs_s > end + 1e-9:
+            problem = (
+                f"cannot send everything before {limit}: it needs "
+                f"{needs_s:.6g} s{fits}"
+            )
+        else:
+            return
+        warnings.warn(
+            f"{label} {problem}. Raise simulation_stop_s, or change the "
+            f"flow's start, stop, size or rate.",
+            RuntimeWarning,
+            stacklevel=4,
+        )
+
     def _allocate_port(self) -> int:
+        # Not a port that a later flow of this builder asks for by number.
+        explicit = {spec.port for spec in self._flows if spec.port is not None}
         allocator = getattr(self._backend, "_allocate_traffic_port", None)
         if allocator is not None:
-            return int(allocator())
+            return int(allocator(avoid=explicit))
+        while self._next_port in explicit:
+            self._next_port += 1
         port = self._next_port
         self._next_port += 1
         return port
@@ -612,6 +679,8 @@ class UdpTrafficGenerator(_TrafficBuilderBase):
 
         if int(packet_size_bytes) <= 0:
             raise ValueError("packet_size_bytes must be positive")
+        if mode == "client-server":
+            validate_udp_client_packet_size(packet_size_bytes)
         if size_bytes is not None and int(size_bytes) <= 0:
             raise ValueError("size_bytes must be positive")
 
@@ -663,6 +732,17 @@ class UdpTrafficGenerator(_TrafficBuilderBase):
             num_packets = max(1, floor((stop - start) / interval))
         if int(num_packets) <= 0:
             raise ValueError("num_packets must be positive")
+
+        # A packet leaves every ``interval`` from start_s; those not sent
+        # before the end are lost. ``needs_s`` is just past the last send.
+        sim_stop = float(getattr(self._backend, "_simulation_stop_s", stop))
+        can_send = max(0, ceil((min(stop, sim_stop) - start) / interval - 1e-9))
+        self._warn_if_cut_short(
+            protocol="udp", src=src, dst=dst, name=name, start_s=start,
+            stop_s=stop,
+            needs_s=(int(num_packets) - 1) * interval + min(interval, 1e-6),
+            fits=f"; it will send {can_send} of {int(num_packets)} packets",
+        )
 
         return UdpFlowSpec(
             src=src,
@@ -845,6 +925,11 @@ class TcpTrafficGenerator(_TrafficBuilderBase):
         )
         if stop <= start:
             raise ValueError("stop_s must be greater than start_s")
+        # How long the transfer takes depends on the network; see
+        # ``FlowStats.completed`` after the run.
+        self._warn_if_cut_short(
+            protocol="tcp", src=src, dst=dst, name=name, start_s=start, stop_s=stop,
+        )
 
         return TcpBulkFlowSpec(
             src=src,
@@ -909,6 +994,11 @@ def _make_onoff_flow(
             rate_bps = 1_000_000.0
     if rate_bps <= 0:
         raise ValueError("rate must be positive")
+    builder._warn_if_cut_short(
+        protocol=protocol_norm, src=src, dst=dst, name=name, start_s=start,
+        stop_s=stop,
+        needs_s=byte_cap * 8.0 / rate_bps if byte_cap else None,
+    )
 
     return OnOffFlowSpec(
         src=src,

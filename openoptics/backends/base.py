@@ -185,6 +185,14 @@ class BackendBase(ABC):
         with. The ns-3 backend overrides this.
         """
 
+    def finish_routing(self) -> None:
+        """All entries of a routing were handed to :meth:`load_table`.
+
+        Called by :meth:`BaseNetwork.deploy_routing` when it is done. Default:
+        no-op. The Tofino backend, which collects the entries and deploys the
+        switches in one go, overrides this.
+        """
+
     def setup_dashboard(self, service) -> None:
         """Wire backend-specific collectors / event sources into the dashboard.
 

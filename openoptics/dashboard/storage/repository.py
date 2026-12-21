@@ -11,6 +11,9 @@ Uses stdlib ``sqlite3`` directly — the schema is small enough that an ORM woul
 be pure overhead. The only ceremony is turning a cross-thread connection on
 (``check_same_thread=False``) and serialising writes through an internal lock,
 so the collector thread and the web handlers can share one instance safely.
+Sample history is read over a second connection with its own lock: in WAL mode
+readers do not block the writer, so a large history query does not stall the
+collectors.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 from ..events import MetricSample
 
@@ -70,7 +73,15 @@ class Repository:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._lock = threading.Lock()
+        self._closed = False
+        # Zero-run state per series, see insert_samples(skip_zero_runs=True):
+        # key -> the newest zero that was skipped (None if none was).
+        self._zero_runs: Dict[tuple, Optional[tuple]] = {}
+        self._zero_lock = threading.Lock()
         self._init_schema()
+        self._read_conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._read_conn.row_factory = sqlite3.Row
+        self._read_lock = threading.Lock()
 
     def _init_schema(self) -> None:
         sql = SCHEMA_PATH.read_text()
@@ -108,18 +119,23 @@ class Repository:
     def _transaction(self):
         """All of the block's writes are saved, or none of them."""
         with self._lock:
-            # IMMEDIATE takes the write lock up front, so other processes
-            # cannot write between this block's reads and its writes.
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
+            with self._transaction_locked():
                 yield
-                self._conn.execute("COMMIT")
-            except BaseException:
-                # A failed COMMIT can leave the transaction open, or SQLite may
-                # already have rolled it back (e.g. disk full).
-                if self._conn.in_transaction:
-                    self._conn.execute("ROLLBACK")
-                raise
+
+    @contextmanager
+    def _transaction_locked(self):
+        # IMMEDIATE takes the write lock up front, so other processes
+        # cannot write between this block's reads and its writes.
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self._conn.execute("COMMIT")
+        except BaseException:
+            # A failed COMMIT can leave the transaction open, or SQLite may
+            # already have rolled it back (e.g. disk full).
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
 
     # -- epochs ----------------------------------------------------------
 
@@ -212,35 +228,81 @@ class Repository:
 
     # -- metric samples --------------------------------------------------
 
-    def insert_samples(self, samples: Iterable[MetricSample]) -> None:
-        batch = [
-            (
-                s.epoch_id,
-                s.metric_type,
-                s.device,
-                json.dumps(s.labels, sort_keys=True),
-                s.value,
-                s.timestep,
-                s.timestamp,
-            )
-            for s in samples
-        ]
+    def insert_samples(
+        self, samples: Iterable[MetricSample], skip_zero_runs: bool = False
+    ) -> None:
+        """Store ``samples`` in one transaction.
+
+        With ``skip_zero_runs`` a series that stays at zero is stored as the
+        first and the last zero of the run only: idle queues and counters
+        would otherwise fill the database with zeros. The last zero is written
+        when the series next changes (or by :meth:`flush_zero_runs`), so a
+        line chart still stays flat until the change. Only for regularly
+        polled series: every sample of an event series is meaningful.
+
+        Does nothing after :meth:`close`.
+        """
+        batch = []
+        with self._zero_lock:
+            for s in samples:
+                row = (
+                    s.epoch_id,
+                    s.metric_type,
+                    s.device,
+                    json.dumps(s.labels, sort_keys=True) if s.labels else "{}",
+                    s.value,
+                    s.timestep,
+                    s.timestamp,
+                )
+                if skip_zero_runs:
+                    key = row[:4]
+                    if s.value == 0:
+                        if key in self._zero_runs:
+                            self._zero_runs[key] = row   # inside a run: hold back
+                            continue
+                        self._zero_runs[key] = None      # a run starts: store
+                    else:
+                        held = self._zero_runs.pop(key, None)
+                        if held is not None:
+                            batch.append(held)
+                batch.append(row)
+        self._insert_rows(batch)
+
+    def flush_zero_runs(self) -> None:
+        """Store the held-back last zero of every series that is still at zero."""
+        with self._zero_lock:
+            held = [row for row in self._zero_runs.values() if row is not None]
+            for key in list(self._zero_runs):
+                self._zero_runs[key] = None
+        self._insert_rows(held)
+
+    def _insert_rows(self, batch: list) -> None:
         if not batch:
             return
-        with self._transaction():
-            self._conn.executemany(
-                "INSERT INTO metric_samples "
-                "(epoch_id, metric_type, device, labels_json, value, timestep, timestamp) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                batch,
-            )
+        with self._lock:
+            if self._closed:
+                return
+            with self._transaction_locked():
+                self._conn.executemany(
+                    "INSERT INTO metric_samples "
+                    "(epoch_id, metric_type, device, labels_json, value, timestep, timestamp) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    batch,
+                )
 
     def query_samples(
         self,
         epoch_id: int,
         metric_type: Optional[str] = None,
         device: Optional[str] = None,
+        since: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> List[MetricSample]:
+        """Samples of an epoch, ordered by timestep.
+
+        ``since`` keeps samples with ``timestep >= since``. ``limit`` keeps
+        the most recently stored ``limit`` samples.
+        """
         sql = (
             "SELECT epoch_id, metric_type, device, labels_json, value, timestep, timestamp "
             "FROM metric_samples WHERE epoch_id = ?"
@@ -252,21 +314,40 @@ class Repository:
         if device is not None:
             sql += " AND device = ?"
             args.append(device)
-        sql += " ORDER BY timestep ASC"
-        with self._lock:
-            rows = self._conn.execute(sql, args).fetchall()
-        return [
-            MetricSample(
+        if since is not None:
+            sql += " AND timestep >= ?"
+            args.append(since)
+        if limit is not None:
+            sql += " ORDER BY id DESC LIMIT ?"
+            args.append(limit)
+        else:
+            sql += " ORDER BY id ASC"
+        with self._read_lock:
+            if self._closed:
+                return []
+            rows = self._read_conn.execute(sql, args).fetchall()
+        if limit is not None:
+            rows.reverse()
+        # Stored order is time order within a series; the sort only matters
+        # across series, and it is stable.
+        rows.sort(key=lambda r: r["timestep"])
+        labels_cache: Dict[str, dict] = {}
+        out = []
+        for r in rows:
+            labels_json = r["labels_json"]
+            labels = labels_cache.get(labels_json)
+            if labels is None:
+                labels = labels_cache[labels_json] = json.loads(labels_json)
+            out.append(MetricSample(
                 metric_type=r["metric_type"],
                 device=r["device"],
                 value=r["value"],
                 timestep=r["timestep"],
                 timestamp=r["timestamp"],
                 epoch_id=r["epoch_id"],
-                labels=json.loads(r["labels_json"]),
-            )
-            for r in rows
-        ]
+                labels=dict(labels),
+            ))
+        return out
 
     def distinct_devices(self, epoch_id: int) -> List[str]:
         with self._lock:
@@ -309,5 +390,14 @@ class Repository:
             )
 
     def close(self) -> None:
-        with self._lock:
-            self._conn.close()
+        """Close the database. Later inserts and sample queries do nothing, so
+        a collector thread that outlives the dashboard cannot crash on it."""
+        if self._closed:
+            return
+        try:
+            self.flush_zero_runs()
+        finally:
+            with self._lock, self._read_lock:
+                self._closed = True
+                self._read_conn.close()
+                self._conn.close()

@@ -219,12 +219,13 @@ class TofinoBackend(BackendBase):
         self._config = self._load_config(config_file)
         config = self._config
 
-        # Pre-flight: surface placeholder sentinels and broken timing as one
-        # actionable error before paramiko / deploy code paths fire.
-        self._validate_config(
-            guardband_us=int(guardband_us),
-            time_slice_duration_us=int(time_slice_duration_us),
-        )
+        # Pre-flight: surface placeholder sentinels and a layout that does not
+        # fit the network as one actionable error before any SSH connection.
+        if time_slice_duration_us <= 0:
+            raise ValueError(
+                f"time_slice_duration_us must be positive, got {time_slice_duration_us}."
+            )
+        self._validate_config(nb_node=nb_node, nb_link=nb_link)
 
         # Map each logical ToR to a Tofino pipeline (0–3) on its physical switch.
         # Each physical switch has 4 pipelines, so at most 4 ToRs per switch.
@@ -256,7 +257,9 @@ class TofinoBackend(BackendBase):
                 all_ports = set()
                 for tcfg in logical_tors:
                     ports = (
-                        tcfg.get("ocs_ports", [])
+                        # ToR side of each uplink
+                        [pair[0] for pair in tcfg.get("tor_ocs_port_pairs", [])
+                         if isinstance(pair, (list, tuple)) and len(pair) == 2]
                         + tcfg.get("server_ports", [])
                         + [tcfg.get("electrical_port", "")]
                     )
@@ -349,7 +352,7 @@ class TofinoBackend(BackendBase):
     ) -> bool:
         """Generate JSON entries and deploy the switch if needed."""
         if switch_name == "ocs":
-            self._deploy_ocs_with_entries(entries)
+            return self._deploy_ocs_with_entries(entries)
         elif switch_name.startswith("tor"):
             # Slices have 16 bits. ToRs travel as 0x10 + id in 8 bits, where 0xff
             # is taken.
@@ -376,6 +379,15 @@ class TofinoBackend(BackendBase):
             if cal_port_entries:
                 self._pending_cal_port[tor_id] = cal_port_entries
 
+            if routing_entries and self._tors_deployed:
+                # The setup script loads the tables once, when the switch starts.
+                logger.warning(
+                    "load_table(%s): the ToRs are already deployed; %d routing "
+                    "entries were not loaded. Deploy the whole routing in one "
+                    "deploy_routing() call.", switch_name, len(routing_entries),
+                )
+                return False
+
             if routing_entries:
                 self._pending_tor_entries[tor_id] = routing_entries
                 # Check if all ToRs have entries — deploy when complete
@@ -384,6 +396,19 @@ class TofinoBackend(BackendBase):
         else:
             logger.warning("load_table: unknown switch '%s', skipping.", switch_name)
         return True
+
+    def finish_routing(self) -> None:
+        """Deploy the ToRs now, also when some of them have no routing entries.
+
+        ``load_table`` deploys as soon as every ToR has entries. A routing that
+        leaves a ToR without any (it is no source in any path) would otherwise
+        never be deployed.
+        """
+        if self._tors_deployed:
+            return
+        for tor_id in range(self._nb_node):
+            self._pending_tor_entries.setdefault(tor_id, [])
+        self._deploy_tors_with_entries()
 
     def clear_table(
         self,
@@ -397,6 +422,12 @@ class TofinoBackend(BackendBase):
     def stop(self) -> None:
         """Kill remote control-plane processes and close SSH connections."""
         if self._deployer is not None:
+            # An OCS deployment still under way would start its processes
+            # after they were killed here: let it end first.
+            try:
+                self._wait_for_ocs()
+            except Exception as exc:
+                logger.warning("The OCS deployment failed: %s", exc)
             try:
                 self._deployer.stop_all()
             except Exception as exc:
@@ -731,23 +762,31 @@ class TofinoBackend(BackendBase):
 
     # ── OCS deployment ────────────────────────────────────────────────────
 
-    def _deploy_ocs_with_entries(self, entries: list) -> None:
+    def _deploy_ocs_with_entries(self, entries: list) -> bool:
         """Generate OCS JSON, write config, and start OCS deployment async.
 
         The actual SSH deployment runs in a background thread so that
         ToR entry generation and deployment can proceed in parallel.
         Call ``_wait_for_ocs()`` to block until OCS is ready.
         """
-        if self._ocs_deployed:
-            logger.info("OCS already deployed, skipping.")
-            return
         if self._deployer is None or self._skip_deploy:
             logger.info("OCS deployment skipped (no config or skip_deploy).")
             self._ocs_deployed = True
-            return
+            return True
+        if self._ocs_deployed or self._ocs_future is not None:
+            # The schedule is loaded once, when the switch is set up.
+            logger.warning(
+                "The OCS is already deployed; the new schedule is not loaded. "
+                "Stop the network and deploy again to change the topology."
+            )
+            return False
 
         # Generate JSON from TableEntry objects
         ocs_json = self._gen_ocs_json(entries)
+        self._check_table_fits(
+            "The OCS", "emulated-ocs/p4src/ocs.p4", "ocs_table",
+            len(ocs_json["entries"]),
+        )
         json_path = self._run_dir / "emulated-ocs" / "ocs_entries.json"
         with open(json_path, "w") as f:
             json.dump(ocs_json, f, indent=2)
@@ -765,17 +804,21 @@ class TofinoBackend(BackendBase):
             remote_workdir=self._remote_workdir,
         )
         logger.info("OCS deployment started asynchronously.")
+        return True
 
     def _wait_for_ocs(self) -> None:
         """Block until the async OCS deployment completes."""
-        if self._ocs_future is None:
+        # A failed deployment is reported once, not again on every later call.
+        future, self._ocs_future = self._ocs_future, None
+        if future is None:
             return
-        self._ocs_future.result()  # raises if OCS deploy failed
+        try:
+            future.result()  # raises if OCS deploy failed
+        finally:
+            if self._deploy_executor is not None:
+                self._deploy_executor.shutdown(wait=False)
+                self._deploy_executor = None
         self._ocs_deployed = True
-        self._ocs_future = None
-        if self._deploy_executor is not None:
-            self._deploy_executor.shutdown(wait=False)
-            self._deploy_executor = None
 
     def _gen_ocs_json(self, entries: list) -> dict:
         """Convert TableEntry objects to OCS JSON format.
@@ -813,6 +856,41 @@ class TofinoBackend(BackendBase):
             })
         return {"entries": json_entries}
 
+    # ── Table capacity ────────────────────────────────────────────────────
+
+    # Key in tor_entries_tor{N}.json → P4 table that setup_tor.py loads it into.
+    _TOR_JSON_TABLES = {
+        "per_hop_routing_entries": "time_flow_table_per_hop",
+        "source_routing_entries": "time_flow_table_source",
+        "node_to_port_slice_entries": "cal_port_slice_to_node",
+    }
+
+    def _p4_table_size(self, p4_file: str, table: str) -> Optional[int]:
+        """``size`` of *table* as declared in *p4_file*, or None if not found."""
+        try:
+            source = (self._tofino_repo / p4_file).read_text()
+        except OSError:
+            return None
+        match = re.search(
+            r"\btable\s+%s\s*\{.*?\bsize\s*=\s*(\d+)\s*;" % re.escape(table),
+            source, re.DOTALL,
+        )
+        return int(match.group(1)) if match else None
+
+    def _check_table_fits(self, owner: str, p4_file: str, table: str, count: int) -> None:
+        """Refuse a deployment whose entries overflow a P4 table.
+
+        Checked before the switch is set up: there the overflow only shows as
+        a setup script that stops half-way.
+        """
+        size = self._p4_table_size(p4_file, table)
+        if size is not None and count > size:
+            raise ValueError(
+                f"{owner} needs {count} entries in {table}, which holds {size} "
+                f"({p4_file}). Use fewer time slices or nodes, or raise the "
+                f"table size in the P4 program."
+            )
+
     # ── ToR deployment ────────────────────────────────────────────────────
 
     def _deploy_tors_with_entries(self) -> None:
@@ -825,10 +903,36 @@ class TofinoBackend(BackendBase):
             self._tors_deployed = True
             return
 
+        try:
+            self._generate_and_deploy_tors()
+            self._wait_for_ocs()
+            self._tors_deployed = True
+        except Exception:
+            # The OCS deployment runs in the background: collect it, so that it
+            # is not left running and its own failure is not lost. (Nothing is
+            # left to collect if the OCS deployment is what failed.)
+            try:
+                self._wait_for_ocs()
+            except Exception as exc:
+                logger.error("The OCS deployment failed as well: %s", exc)
+            raise
+        finally:
+            # Also after a failure: a retry starts from a clean slate.
+            self._pending_tor_entries.clear()
+            self._pending_ip_to_dst_node.clear()
+            self._pending_cal_port.clear()
+
+    def _generate_and_deploy_tors(self) -> None:
+        """Write the ToR JSON files and runtime config, then deploy all ToRs."""
         # Generate one JSON file per ToR
         for tor_id, entries in self._pending_tor_entries.items():
             pipe_id = self._tor_pipe_ids.get(tor_id, tor_id % 4)
             tor_json = self._gen_tor_json(tor_id, pipe_id, entries)
+            for key, table in self._TOR_JSON_TABLES.items():
+                self._check_table_fits(
+                    f"ToR {tor_id}", "openoptics-tor/p4src/routing.p4", table,
+                    len(tor_json[key]),
+                )
 
             json_path = self._run_dir / "openoptics-tor" / f"tor_entries_tor{tor_id}.json"
             with open(json_path, "w") as f:
@@ -849,13 +953,6 @@ class TofinoBackend(BackendBase):
         self._deployer.deploy_tors(
             remote_workdir=self._remote_workdir,
         )
-        self._tors_deployed = True
-        self._pending_tor_entries.clear()
-        self._pending_ip_to_dst_node.clear()
-        self._pending_cal_port.clear()
-
-        # Wait for async OCS deployment to finish
-        self._wait_for_ocs()
 
     def _gen_tor_json(self, tor_id: int, pipe_id: int, entries: list) -> dict:
         """Convert TableEntry objects to ToR JSON format.
@@ -1047,6 +1144,13 @@ class TofinoBackend(BackendBase):
 
     # ── Schedule generation ─────────────────────────────────────────────
 
+    def set_nb_time_slices(self, nb_time_slices: int) -> None:
+        """Follow a topology with another number of time slices (config files
+        are written at deployment, so this is enough until then)."""
+        self._nb_time_slices = nb_time_slices
+        if self._deployer is not None:
+            self._deployer._nb_time_slices = nb_time_slices
+
     def gen_schedule(self, slice_to_topo) -> None:
         """Generate schedule.txt from the deployed topology.
 
@@ -1060,14 +1164,15 @@ class TofinoBackend(BackendBase):
         nb_cols = self._nb_node * self._nb_link
         schedule = [[-1] * nb_cols for _ in range(self._nb_time_slices)]
 
-        self._port_to_next.clear()
+        # Kept only if the schedule is accepted below.
+        port_to_next: Dict[tuple, int] = {}
         for slice_id, graph in slice_to_topo.items():
             for node1, node2, attr in graph.edges(data=True):
                 port1, port2 = attr["port1"], attr["port2"]
                 schedule[slice_id][node1 * self._nb_link + port1] = node2
                 schedule[slice_id][node2 * self._nb_link + port2] = node1
-                self._port_to_next[(slice_id, node1, port1)] = node2
-                self._port_to_next[(slice_id, node2, port2)] = node1
+                port_to_next[(slice_id, node1, port1)] = node2
+                port_to_next[(slice_id, node2, port2)] = node1
 
         # Validate: the Tofino AFC logic requires guardband slices (at least
         # one -1 per port column) so find_connection_windows() can parse the
@@ -1086,7 +1191,31 @@ class TofinoBackend(BackendBase):
                         f"schedule.  Use guardband=True when generating the "
                         f"topology (e.g. opera(..., guardband=True))."
                     )
+                if all(dst == -1 for dst in column):
+                    # setup_tor.py cannot build queue windows for such a port.
+                    raise ValueError(
+                        f"Tofino backend needs a circuit on every uplink, but "
+                        f"node {node} port {port} has none in any time slice."
+                    )
+                idle = [ts for ts in range(len(column))
+                        if column[ts] == -1 and column[ts - 1] == -1]
+                if idle:
+                    # setup_tor.py turns every guardband slice into the end of
+                    # a queue window; a second one in a row gives an empty window.
+                    raise ValueError(
+                        f"Tofino backend cannot load a schedule in which an "
+                        f"uplink is dark for two time slices in a row, but "
+                        f"node {node} port {port} is dark in slices "
+                        f"{(idle[0] - 1) % len(column)} and {idle[0]}. Every "
+                        f"guardband slice must follow a slice with a circuit."
+                    )
+                # setup_tor.py adds one entry per guardband slice of the port.
+                self._check_table_fits(
+                    f"ToR {node} port {port}", "openoptics-tor/p4src/queue.p4",
+                    "tb_set_new_slice_for_p## P ##", column.count(-1),
+                )
 
+        self._port_to_next = port_to_next
         for out_dir in _DEPLOY_SUBDIRS:
             schedule_path = self._run_dir / out_dir / "schedule.txt"
             with open(schedule_path, "w") as f:
@@ -1186,6 +1315,7 @@ class TofinoBackend(BackendBase):
     # directory. Match these so an unedited template produces a single
     # actionable error instead of a paramiko gaierror.
     _HOST_PLACEHOLDERS = frozenset({"OCS_SWITCH_IP", "TOR_SWITCH_IP"})
+    _PIPES_PER_SWITCH = 4  # a Tofino2 has four pipelines
     _MGMT_IP_RE = re.compile(r"SERVER\d*_MGMT_IP")
 
     @classmethod
@@ -1199,30 +1329,17 @@ class TofinoBackend(BackendBase):
             return True
         return h in cls._HOST_PLACEHOLDERS
 
-    def _validate_config(
-        self,
-        *,
-        guardband_us: int,
-        time_slice_duration_us: int,
-    ) -> None:
-        """Fail fast on placeholder configs and overhead that nulls every slice.
+    def _validate_config(self, *, nb_node: int, nb_link: int) -> None:
+        """Fail fast on placeholder configs and layouts that do not fit the network.
 
         Collects all problems into one ConfigurationError so the user sees the
         full edit-list at once rather than fixing them one paramiko traceback
         at a time.
+
+        ``guardband_us`` is not checked: on Tofino the guardband is a time
+        slice of the schedule (see ``gen_schedule``), not a duration.
         """
         issues: List[str] = []
-
-        # Timing — guardband consuming the entire slice leaves zero room for
-        # payload, which previously produced a misleading RuntimeWarning
-        # followed by a deploy crash deeper in the stack.
-        if guardband_us >= time_slice_duration_us:
-            issues.append(
-                f"timing: guardband_us ({guardband_us}) >= "
-                f"time_slice_duration_us ({time_slice_duration_us}); no payload "
-                f"can cross the OCS. Lower guardband_us or raise "
-                f"time_slice_duration_us when constructing BaseNetwork."
-            )
 
         cfg = self._config or {}
 
@@ -1257,10 +1374,48 @@ class TofinoBackend(BackendBase):
                     f"({ps.get('host', '')!r}); set it to the ToR switch's "
                     f"IP/hostname."
                 )
+            pipe_to_tor: Dict[int, int] = {}
             for tor_cfg in ps.get("logical_tor", []) or []:
+                tid = tor_cfg.get("tor_id", "?")
+                if isinstance(tid, int) and not 0 <= tid < nb_node:
+                    issues.append(
+                        f"logical_tor tor_id={tid} on '{name}' is outside the "
+                        f"network (nb_node={nb_node}); use tor_ids 0.."
+                        f"{nb_node - 1} or raise nb_node."
+                    )
+                pipe = tor_cfg.get("pipe_id")
+                if pipe is not None and pipe not in range(self._PIPES_PER_SWITCH):
+                    issues.append(
+                        f"logical_tor tor_id={tid} on '{name}' has pipe_id "
+                        f"{pipe!r}; a switch has pipes 0.."
+                        f"{self._PIPES_PER_SWITCH - 1}."
+                    )
+                if pipe is not None:
+                    if pipe in pipe_to_tor:
+                        issues.append(
+                            f"logical_tor tor_id={tid} and tor_id="
+                            f"{pipe_to_tor[pipe]} on '{name}' both use pipe_id "
+                            f"{pipe}; each pipe hosts one logical ToR."
+                        )
+                    pipe_to_tor.setdefault(pipe, tid)
+                pairs = tor_cfg.get("tor_ocs_port_pairs")
+                if pairs is not None and len(pairs) != nb_link:
+                    # Every listed pair is brought up and joins the OCS
+                    # rotation, so extra ones are not harmless.
+                    issues.append(
+                        f"logical_tor tor_id={tid} has {len(pairs)} "
+                        f"tor_ocs_port_pairs but the network has nb_link="
+                        f"{nb_link}; they must match."
+                    )
+                if pairs is not None and any(
+                    not isinstance(pair, (list, tuple)) or len(pair) != 2 for pair in pairs
+                ):
+                    issues.append(
+                        f"logical_tor tor_id={tid}: each entry of "
+                        f'tor_ocs_port_pairs is [ToR port, OCS port], e.g. ["7/0", "7/0"].'
+                    )
                 mgmt = tor_cfg.get("server_mgmt_ip", "")
                 if mgmt and self._MGMT_IP_RE.fullmatch(mgmt.strip()):
-                    tid = tor_cfg.get("tor_id", "?")
                     issues.append(
                         f"logical_tor tor_id={tid} has placeholder "
                         f"server_mgmt_ip ({mgmt!r}); set it or remove the "

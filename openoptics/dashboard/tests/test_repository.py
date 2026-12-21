@@ -147,6 +147,106 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(set(names)), 40)
 
+    def _zero_run_series(self, values, **labels):
+        epoch = self.repo.create_epoch(f"zeros-{len(self.repo.list_epochs())}")
+        for t, v in enumerate(values):
+            self.repo.insert_samples(
+                [MetricSample("queue_depth", "tor0", v, t, 0.0, epoch.id, labels)],
+                skip_zero_runs=True)
+        return epoch
+
+    def _series(self, epoch):
+        return [(s.timestep, s.value) for s in self.repo.query_samples(epoch.id)]
+
+    def test_zero_runs_are_stored_as_their_first_and_last_sample(self):
+        epoch = self._zero_run_series([0, 0, 0, 0, 5, 6, 0, 0, 0, 2, 0])
+        # Enough to draw the same line: flat at zero until just before each rise.
+        self.assertEqual(self._series(epoch), [
+            (0, 0), (3, 0), (4, 5), (5, 6), (6, 0), (8, 0), (9, 2), (10, 0)])
+
+    def test_zero_run_of_two_and_non_zero_repeats_are_kept(self):
+        epoch = self._zero_run_series([3, 3, 0, 0, 3])
+        self.assertEqual(
+            self._series(epoch), [(0, 3), (1, 3), (2, 0), (3, 0), (4, 3)])
+
+    def test_zero_run_still_open_is_completed_by_flush_and_by_close(self):
+        epoch = self._zero_run_series([0, 0, 0])
+        self.assertEqual(self._series(epoch), [(0, 0)])
+        self.repo.flush_zero_runs()
+        self.assertEqual(self._series(epoch), [(0, 0), (2, 0)])
+        self.repo.flush_zero_runs()                      # nothing new held
+        self.assertEqual(self._series(epoch), [(0, 0), (2, 0)])
+        self.repo.insert_samples(
+            [MetricSample("queue_depth", "tor0", 0, 3, 0.0, epoch.id, {})],
+            skip_zero_runs=True)
+        self.repo.close()
+        rows = sqlite3.connect(Path(self._tmpdir.name) / "test.sqlite3").execute(
+            "SELECT timestep, value FROM metric_samples ORDER BY id").fetchall()
+        self.assertEqual(rows, [(0, 0), (2, 0), (3, 0)])
+
+    def test_zero_runs_are_tracked_per_series(self):
+        epoch = self.repo.create_epoch("per-series")
+        for t in range(3):
+            self.repo.insert_samples([
+                MetricSample("queue_depth", "tor0", 0, t, 0.0, epoch.id, {"queue": 0}),
+                MetricSample("queue_depth", "tor0", 1, t, 0.0, epoch.id, {"queue": 1}),
+                MetricSample("drop_count", "tor0", 0, t, 0.0, epoch.id, {"queue": 0}),
+            ], skip_zero_runs=True)
+        stored = [(s.metric_type, s.labels["queue"], s.timestep)
+                  for s in self.repo.query_samples(epoch.id)]
+        self.assertEqual(sorted(stored), [
+            ("drop_count", 0, 0),
+            ("queue_depth", 0, 0),
+            ("queue_depth", 1, 0), ("queue_depth", 1, 1), ("queue_depth", 1, 2)])
+
+    def test_zeros_are_all_stored_by_default(self):
+        epoch = self.repo.create_epoch("events")
+        for t in range(3):
+            self.repo.insert_samples(
+                [MetricSample("ta_reconfig", "tor0", 0, t, 0.0, epoch.id, {})])
+        self.assertEqual(self._series(epoch), [(0, 0), (1, 0), (2, 0)])
+
+    def test_query_limit_returns_the_most_recent_samples_in_time_order(self):
+        epoch = self.repo.create_epoch("limit")
+        self.repo.insert_samples([
+            MetricSample("queue_depth", f"tor{t % 2}", t, t, 0.0, epoch.id, {})
+            for t in range(10)])
+        self.assertEqual(
+            [s.timestep for s in self.repo.query_samples(epoch.id, limit=4)],
+            [6, 7, 8, 9])
+        self.assertEqual(
+            [s.timestep for s in self.repo.query_samples(
+                epoch.id, device="tor1", limit=2)], [7, 9])
+        self.assertEqual(
+            [s.timestep for s in self.repo.query_samples(epoch.id, since=7)],
+            [7, 8, 9])
+        self.assertEqual(
+            [s.timestep for s in self.repo.query_samples(epoch.id, since=3, limit=100)],
+            list(range(3, 10)))
+
+    def test_history_can_be_read_while_a_write_is_in_progress(self):
+        epoch = self.repo.create_epoch("concurrent")
+        self.repo.insert_samples(
+            [MetricSample("queue_depth", "tor0", 1, 0, 0.0, epoch.id, {})])
+        result = []
+        with self.repo._transaction():       # a collector in the middle of a write
+            reader = threading.Thread(
+                target=lambda: result.extend(self.repo.query_samples(epoch.id)))
+            reader.start()
+            reader.join(5)
+            self.assertFalse(reader.is_alive(), "the read waited for the writer")
+        self.assertEqual(len(result), 1)
+
+    def test_writes_and_reads_after_close_do_nothing(self):
+        epoch = self.repo.create_epoch("closed")
+        self.repo.close()
+        sample = MetricSample("queue_depth", "tor0", 1, 0, 0.0, epoch.id, {})
+        self.repo.insert_samples([sample])                       # must not raise
+        self.repo.insert_samples([sample], skip_zero_runs=True)
+        self.repo.flush_zero_runs()
+        self.assertEqual(self.repo.query_samples(epoch.id), [])
+        self.repo.close()                                        # idempotent
+
     def test_distinct_devices(self):
         epoch = self.repo.create_epoch("ep3")
         now = time.time()

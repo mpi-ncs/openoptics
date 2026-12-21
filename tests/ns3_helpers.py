@@ -5,17 +5,20 @@
 #
 # Conditional-skip helper for ns-3-backed tests. Not a test file.
 
-import importlib
-import os
 import unittest
 
 
 def ns3_available() -> bool:
-    """Return True iff NS3_DIR is set and the `ns` module imports cleanly."""
-    if not os.environ.get("NS3_DIR"):
-        return False
+    """Return True iff the backend finds ns-3 and the `ns` module imports.
+
+    Creating the backend applies its own discovery: ``$NS3_DIR``, else the
+    path recorded by ``openoptics-install-ns3``. It also puts the bindings
+    on ``sys.path``.
+    """
     try:
-        importlib.import_module("ns")
+        from openoptics.backends.ns3.backend import Ns3Backend, _import_ns_quietly
+        Ns3Backend()
+        _import_ns_quietly()
     except Exception:
         return False
     return True
@@ -23,6 +26,5 @@ def ns3_available() -> bool:
 
 skip_if_no_ns3 = unittest.skipUnless(
     ns3_available(),
-    "ns-3 Python bindings unavailable; set NS3_DIR + PYTHONPATH "
-    "(see openoptics-install-ns3)",
+    "ns-3 not found; run openoptics-install-ns3 or set NS3_DIR + PYTHONPATH",
 )

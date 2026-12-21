@@ -6,6 +6,7 @@
 # Ns3Backend integration tests. Validates the BackendBase surface and the
 # end-to-end h0→h1 UDP traffic path using the real contrib module.
 
+import json
 import os
 import sys
 import tempfile
@@ -54,6 +55,49 @@ class BackendErrorTests(unittest.TestCase):
                 os.environ.pop("OPENOPTICS_STATE_DIR", None)
             else:
                 os.environ["OPENOPTICS_STATE_DIR"] = saved_state_dir
+
+
+    def test_failed_import_still_shows_what_ns3_printed(self):
+        """cling prints the reason on fd 2; it used to be thrown away."""
+        import subprocess
+
+        code = (
+            "import os, sys, types\n"
+            "class Loud(types.ModuleType):\n"
+            "    def __getattr__(self, name):\n"
+            "        os.write(2, b'runStaticInitializersOnce noise\\n')\n"
+            "        os.write(2, b'the real reason\\n')\n"
+            "        raise ImportError('broken bindings')\n"
+            "sys.modules['ns'] = Loud('ns')\n"
+            "from openoptics.backends.ns3.backend import _import_ns_quietly\n"
+            "try:\n"
+            "    _import_ns_quietly()\n"
+            "except ImportError:\n"
+            "    pass\n"
+        )
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        done = subprocess.run([sys.executable, "-c", code], cwd=root,
+                              capture_output=True, text=True, check=True)
+        self.assertIn("the real reason", done.stderr)
+        self.assertNotIn("runStaticInitializersOnce", done.stderr)
+
+    @skip_if_no_ns3
+    def test_test_helper_finds_ns3_like_the_backend_does(self):
+        """Without NS3_DIR the whole ns-3 suite used to be skipped silently."""
+        from openoptics.backends.ns3.backend import _resolve_ns3_dir
+        from openoptics.backends.ns3.install import ENV_CONFIG_BASENAME
+
+        ns3_dir = _resolve_ns3_dir()
+        with tempfile.TemporaryDirectory() as state_dir:
+            with open(os.path.join(state_dir, ENV_CONFIG_BASENAME), "w") as f:
+                json.dump({"ns3_dir": ns3_dir}, f)
+            with patch.dict(os.environ, {"OPENOPTICS_STATE_DIR": state_dir}):
+                os.environ.pop("NS3_DIR", None)
+                self.assertTrue(ns3_available())
+        with tempfile.TemporaryDirectory() as empty_state_dir:
+            with patch.dict(os.environ, {"OPENOPTICS_STATE_DIR": empty_state_dir}):
+                os.environ.pop("NS3_DIR", None)
+                self.assertFalse(ns3_available())
 
 
 class InstallCliTests(unittest.TestCase):

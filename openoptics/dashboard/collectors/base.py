@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 from typing import Iterable, Optional
 
 from ..broker import EventBroker
-from ..events import Event, MetricSample
+from ..events import Event, MetricBatch, MetricSample, elapsed_us
 from ..storage.repository import Repository
 
 log = logging.getLogger(__name__)
@@ -38,17 +38,23 @@ class Collector(ABC):
         self._epoch_id: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
-        self._timestep = 0
+        self._epoch_start = time.time()
 
     def bind(self, repo: Repository, broker: EventBroker, epoch_id: int) -> None:
         """Attached by :class:`DashboardService` just before :meth:`start`."""
         self._repo = repo
         self._broker = broker
         self._epoch_id = epoch_id
+        epoch = repo.get_epoch(epoch_id)
+        if epoch is not None:
+            self._epoch_start = epoch.created_at
 
     @abstractmethod
     def _sample(self, timestep: int) -> Iterable[Event]:
-        """Produce events for one polling tick."""
+        """Produce events for one polling tick.
+
+        ``timestep`` is the tick's time in microseconds since the epoch began.
+        """
 
     def start(self) -> None:
         if self._repo is None or self._broker is None or self._epoch_id is None:
@@ -59,11 +65,15 @@ class Collector(ABC):
         )
         self._thread.start()
 
-    def stop(self, timeout: float = 5.0) -> None:
+    def stop(self, timeout: float = 5.0) -> bool:
+        """Stop polling. False if the thread is still busy after ``timeout``
+        (e.g. inside a switch RPC); it then drops its tick when it returns."""
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=timeout)
-            self._thread = None
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=timeout)
+            return not thread.is_alive()
+        return True
 
     def _run(self) -> None:
         if self._stop.wait(self.settle_s):
@@ -71,20 +81,26 @@ class Collector(ABC):
         while not self._stop.is_set():
             tick_start = time.monotonic()
             try:
-                events = list(self._sample(self._timestep))
+                events = list(self._sample(elapsed_us(self._epoch_start)))
             except Exception:
                 log.exception("%s: _sample raised; skipping tick", self.name)
                 events = []
+            if self._stop.is_set():
+                return  # stopped during the poll: the dashboard is going away
             if events:
                 samples = [e for e in events if isinstance(e, MetricSample)]
                 if samples:
                     try:
-                        self._repo.insert_samples(samples)
+                        self._repo.insert_samples(samples, skip_zero_runs=True)
                     except Exception:
                         log.exception("%s: repo.insert_samples failed", self.name)
+                    # One message per tick, so a tick of a large network
+                    # cannot overflow the subscriber queues.
+                    self._broker.publish_threadsafe(
+                        MetricBatch(self._epoch_id, tuple(samples)))
                 for ev in events:
-                    self._broker.publish_threadsafe(ev)
-            self._timestep += 1
+                    if not isinstance(ev, MetricSample):
+                        self._broker.publish_threadsafe(ev)
             elapsed = time.monotonic() - tick_start
             if self._stop.wait(max(0.0, self.interval_s - elapsed)):
                 return

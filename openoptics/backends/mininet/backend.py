@@ -384,6 +384,11 @@ class MininetBackend(BackendBase):
         **backend_kwargs,
     ) -> None:
         """Create the Mininet topology and start the network."""
+        if nb_host_per_tor != 1:
+            raise NotImplementedError(
+                "MininetBackend currently supports exactly one host per ToR; "
+                f"got nb_host_per_tor={nb_host_per_tor}"
+            )
         time_slice_duration_ms = _floor_us_to_ms_with_warn(
             "time_slice_duration", time_slice_duration_us, min_ms=1
         )

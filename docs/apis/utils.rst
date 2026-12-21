@@ -5,7 +5,6 @@ Utility functions
    :toctree: generated/
 
    openoptics.utils.gen_ocs_commands
-   openoptics.utils.gen_tor_commands
    openoptics.utils.metric_to_matrix
    openoptics.utils.path2entries
    openoptics.utils.tor_table_arrive_at_dst

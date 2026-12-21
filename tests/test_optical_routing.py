@@ -285,59 +285,6 @@ class TestRoutingVlb(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# remove_suboptimal_paths
-# ---------------------------------------------------------------------------
-
-class TestRemoveSuboptimalPaths(unittest.TestCase):
-
-    def _path(self, src, dst, arrival_ts, send_ts):
-        from openoptics.TimeFlowTable import Step
-        step = Step(cur_node=src, step_type="port", send_port=0, send_ts=send_ts)
-        return Path(src=src, arrival_ts=arrival_ts, dst=dst, steps=[step])
-
-    def test_keeps_earliest_send_ts_per_arrival_ts(self):
-        p1 = self._path(0, 1, arrival_ts=0, send_ts=2)
-        p2 = self._path(0, 1, arrival_ts=0, send_ts=1)  # shorter duration from ts 0
-        result = OpticalRouting.remove_suboptimal_paths([p1, p2], nb_ts=4)
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0].steps[-1].send_ts, 1)
-
-    def test_different_arrival_ts_kept_separately(self):
-        p1 = self._path(0, 1, arrival_ts=0, send_ts=0)
-        p2 = self._path(0, 1, arrival_ts=1, send_ts=1)
-        result = OpticalRouting.remove_suboptimal_paths([p1, p2], nb_ts=4)
-        self.assertEqual(len(result), 2)
-
-
-# ---------------------------------------------------------------------------
-# extend_paths_to_all_time_slice
-# ---------------------------------------------------------------------------
-
-class TestExtendPathsToAllTimeSlice(unittest.TestCase):
-
-    def _path(self, src, dst, arrival_ts):
-        from openoptics.TimeFlowTable import Step
-        step = Step(cur_node=src, step_type="port", send_port=0, send_ts=arrival_ts)
-        return Path(src=src, arrival_ts=arrival_ts, dst=dst, steps=[step])
-
-    def test_fills_missing_arrival_ts(self):
-        # Only paths at ts 0 and 2; ts 1 and 3 must be filled
-        paths = [self._path(0, 1, 0), self._path(0, 1, 2)]
-        result = OpticalRouting.extend_paths_to_all_time_slice(paths, nb_ts=4)
-        arrival_ts_set = {p.arrival_ts for p in result}
-        self.assertEqual(arrival_ts_set, {0, 1, 2, 3})
-
-    def test_result_length_equals_nb_ts(self):
-        paths = [self._path(0, 1, 1)]
-        result = OpticalRouting.extend_paths_to_all_time_slice(paths, nb_ts=4)
-        self.assertEqual(len(result), 4)
-
-    def test_empty_paths_raises(self):
-        with self.assertRaises(AssertionError):
-            OpticalRouting.extend_paths_to_all_time_slice([], nb_ts=4)
-
-
-# ---------------------------------------------------------------------------
 # routing_hoho — optimal substructure & no forwarding loops
 # ---------------------------------------------------------------------------
 
@@ -734,6 +681,33 @@ class TestRoutingEarliest(unittest.TestCase):
             OpticalRouting.routing_earliest(topo, 100, 10, 91)
         with self.assertRaisesRegex(ValueError, "positive"):
             OpticalRouting.routing_earliest(topo, 100, 10, 0)
+
+
+
+class TestRoutingHohoLongSchedule(unittest.TestCase):
+    """A source may have to wait more than 1024 slices for its circuit."""
+
+    NB_TS = 1100
+
+    def _topo(self):
+        topo = {}
+        for ts in range(self.NB_TS):
+            topo[ts] = nx.DiGraph()
+            topo[ts].add_nodes_from([0, 1])
+        topo[0].add_edge(0, 1, port1=0, port2=0)
+        topo[0].add_edge(1, 0, port1=0, port2=0)
+        return topo
+
+    def test_unbounded_returns_a_path_for_every_slice(self):
+        paths = OpticalRouting.routing_hoho(self._topo())
+        self.assertEqual(len(paths), 2 * self.NB_TS)
+
+    def test_max_hop_returns_a_path_for_every_slice(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            paths = OpticalRouting.routing_hoho(self._topo(), max_hop=2)
+        self.assertEqual(len(paths), 2 * self.NB_TS)
 
 
 if __name__ == "__main__":

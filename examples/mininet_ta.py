@@ -19,7 +19,5 @@ if __name__ == "__main__":
     net.deploy_routing(paths, routing_mode="Per-hop", arch_mode="TA", start_fresh=True)
     net.start_traffic_aware(
         OpticalTopo.bipartite_matching,
-        OpticalRouting.routing_direct_ta,
-        routing_mode="Per-hop",
         update_interval=2,
     )

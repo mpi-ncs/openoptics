@@ -6,13 +6,15 @@
 #
 # Tests for openoptics/backends/base.py and openoptics/backends/__init__.py
 
+import json
 import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))  # helpers
 
 import networkx as nx
 
@@ -482,6 +484,365 @@ class TestTofinoRunDir(unittest.TestCase):
             self.assertEqual(str(backend._run_dir), os.path.join(tmp, "state", "tofino"))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "state", "tofino", "openoptics-tor", "schedule.txt")))
             self.assertEqual(os.listdir(repo), [])
+
+
+def _tofino_config(logical_tors):
+    """A config with one physical ToR switch. Addresses are documentation ones."""
+    return {
+        "ocs_switch": {"host": "192.0.2.1", "user": "p4"},
+        "physical_switch": [{
+            "name": "tor-switch", "host": "192.0.2.2", "user": "p4",
+            "logical_tor": logical_tors,
+        }],
+    }
+
+
+def _logical_tor(tor_id, pipe_id, nb_link=1):
+    return {
+        "tor_id": tor_id, "pipe_id": pipe_id,
+        "tor_ocs_port_pairs": [[f"{7 + 8 * tor_id}/{i}"] * 2 for i in range(nb_link)],
+    }
+
+
+def _tofino_backend(run_dir, config, nb_node=4, nb_link=1, **kwargs):
+    from openoptics.backends.tofino.backend import TofinoBackend
+    backend = TofinoBackend()
+    backend._load_config = lambda config_file: config
+    backend.setup(
+        nb_node=nb_node, nb_host_per_tor=1, nb_link=nb_link, nb_time_slices=2,
+        time_slice_duration_us=50, guardband_us=25_000, calendar_queue_mode=0,
+        run_dir=run_dir, **kwargs,
+    )
+    return backend
+
+
+class TestTofinoConfigCheck(unittest.TestCase):
+
+    def test_default_guardband_is_accepted(self):
+        # BaseNetwork's default guardband_us (25 ms) is far above a Tofino time
+        # slice. The backend does not use it, so it must not reject it.
+        with tempfile.TemporaryDirectory() as tmp:
+            _tofino_backend(tmp, _tofino_config([_logical_tor(i, i) for i in range(4)]))
+
+    def test_layout_problems_are_reported_together(self):
+        from openoptics.backends.tofino.backend import ConfigurationError
+        tors = [_logical_tor(0, 1), _logical_tor(1, 1), _logical_tor(5, 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigurationError) as ctx:
+                _tofino_backend(tmp, _tofino_config(tors), nb_node=2, nb_link=2)
+        message = str(ctx.exception)
+        self.assertIn("both use pipe_id 1", message)
+        self.assertIn("tor_id=5", message)
+        self.assertIn("nb_node=2", message)
+        self.assertIn("has 1 tor_ocs_port_pairs", message)
+
+    def test_more_uplinks_than_nb_link_and_bad_pipes_are_refused(self):
+        from openoptics.backends.tofino.backend import ConfigurationError
+        tors = [_logical_tor(0, 4, nb_link=2), _logical_tor(1, 1, nb_link=2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigurationError) as ctx:
+                _tofino_backend(tmp, _tofino_config(tors), nb_node=2, nb_link=1)
+        message = str(ctx.exception)
+        self.assertIn("has pipe_id 4", message)
+        self.assertIn("has 2 tor_ocs_port_pairs", message)
+
+
+def _slices(nb_node, nb_slices, circuits):
+    """slice_to_topo with the circuits {slice: [(node1, node2), ...]} on port 0."""
+    topo = {}
+    for ts in range(nb_slices):
+        topo[ts] = nx.DiGraph()
+        topo[ts].add_nodes_from(range(nb_node))
+        for node1, node2 in circuits.get(ts, []):
+            topo[ts].add_edge(node1, node2, port1=0, port2=0)
+    return topo
+
+
+class TestTofinoScheduleCheck(unittest.TestCase):
+    """Schedules that the setup script on the switch cannot load are refused locally."""
+
+    def backend(self, nb_node, nb_slices):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        backend = _tofino_backend(
+            tmp.name, _tofino_config([_logical_tor(i, i) for i in range(nb_node)]),
+            nb_node=nb_node)
+        backend._nb_time_slices = nb_slices
+        return backend
+
+    def test_uplink_without_any_circuit_is_refused(self):
+        backend = self.backend(nb_node=4, nb_slices=2)
+        with self.assertRaisesRegex(ValueError, "node 2 port 0 has none"):
+            backend.gen_schedule(_slices(4, 2, {0: [(0, 1)]}))
+
+    def test_uplink_dark_for_two_slices_in_a_row_is_refused(self):
+        # 3 nodes: in every active slice one node has no partner.
+        backend = self.backend(nb_node=3, nb_slices=6)
+        with self.assertRaisesRegex(ValueError, "dark for two time slices in a row"):
+            backend.gen_schedule(_slices(3, 6, {0: [(0, 1)], 2: [(0, 2)], 4: [(1, 2)]}))
+
+    def test_refused_schedule_keeps_the_previous_next_hops(self):
+        backend = self.backend(nb_node=2, nb_slices=2)
+        backend.gen_schedule(_slices(2, 2, {0: [(0, 1)]}))
+        before = dict(backend._port_to_next)
+        self.assertTrue(before)
+        with self.assertRaises(ValueError):
+            backend.gen_schedule(_slices(2, 2, {0: [(0, 1)], 1: [(0, 1)]}))   # no guardband
+        self.assertEqual(backend._port_to_next, before)
+
+    def test_more_guardband_slices_than_the_reset_table_holds_are_refused(self):
+        size = self.backend(2, 2)._p4_table_size(
+            "openoptics-tor/p4src/queue.p4", "tb_set_new_slice_for_p## P ##")
+        self.assertIsNotNone(size)
+        fits = self.backend(nb_node=2, nb_slices=2 * size)
+        fits.gen_schedule(_slices(2, 2 * size, {ts: [(0, 1)] for ts in range(0, 2 * size, 2)}))
+        nb_slices = 2 * (size + 1)
+        backend = self.backend(nb_node=2, nb_slices=nb_slices)
+        with self.assertRaisesRegex(ValueError, "needs %d entries" % (size + 1)):
+            backend.gen_schedule(
+                _slices(2, nb_slices, {ts: [(0, 1)] for ts in range(0, nb_slices, 2)}))
+
+
+class TestTofinoStop(unittest.TestCase):
+
+    def test_stop_kills_nothing_on_the_end_hosts(self):
+        from openoptics.backends.tofino.deploy import TofinoDeployer
+        deployer = TofinoDeployer.__new__(TofinoDeployer)
+        switch, server = MagicMock(), MagicMock()
+        deployer._ssh_clients = {"tor-switch-1": switch, "server_10.0.0.1": server}
+        deployer._close_all = MagicMock()
+        deployer.stop_all()
+        self.assertIn("pkill", switch.exec_command.call_args.args[0])
+        server.exec_command.assert_not_called()
+        deployer._close_all.assert_called_once()
+
+    def test_two_tors_cannot_share_an_uplink_port(self):
+        tors = [_logical_tor(0, 0), _logical_tor(1, 1)]
+        tors[1]["tor_ocs_port_pairs"] = [list(tors[0]["tor_ocs_port_pairs"][0])]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "Port conflict"):
+                _tofino_backend(tmp, _tofino_config(tors), nb_node=2)
+
+
+class TestTofinoThroughBaseNetwork(unittest.TestCase):
+    """The whole path from BaseNetwork to the deployer, with the SSH part mocked."""
+
+    def setUp(self):
+        from concurrent.futures import Future
+        from openoptics import OpticalRouting, OpticalTopo
+        from openoptics.backends.tofino.backend import TofinoBackend
+        from openoptics.Toolbox import BaseNetwork
+        self.topo, self.routing = OpticalTopo, OpticalRouting
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        config = _tofino_config([_logical_tor(i, i) for i in range(4)])
+        self.deployer = MagicMock()
+        self.backend = TofinoBackend()
+        self.backend._load_config = lambda config_file: config
+        with patch("openoptics.Toolbox.create_backend", return_value=self.backend), \
+                patch("openoptics.backends.tofino.deploy.TofinoDeployer",
+                      return_value=self.deployer):
+            self.net = BaseNetwork(name="t", backend="Tofino", nb_node=4, nb_link=1,
+                                   time_slice_duration_us=50, use_webserver=False,
+                                   config_file="unused.toml", run_dir=self._tmp.name)
+
+    def deploy_topo(self, circuits):
+        with patch("openoptics.backends.tofino.deploy.TofinoDeployer",
+                   return_value=self.deployer):
+            return self.net.deploy_topo(circuits)
+
+    def test_refused_schedule_starts_no_deployment(self):
+        with self.assertRaisesRegex(ValueError, "guardband"):
+            self.deploy_topo(self.topo.opera(nb_node=4, nb_link=1, guardband=False))
+        self.deployer.deploy_ocs.assert_not_called()
+        self.assertIsNone(self.backend._ocs_future)
+        # ... and a corrected schedule with more slices can follow.
+        self.assertTrue(self.deploy_topo(self.topo.opera(nb_node=4, nb_link=1, guardband=True)))
+        self.backend._wait_for_ocs()
+        self.deployer.deploy_ocs.assert_called_once()
+        with open(os.path.join(self._tmp.name, "emulated-ocs", "schedule.txt")) as f:
+            self.assertEqual(len(f.read().splitlines()), self.net.nb_time_slices)
+
+    def test_second_routing_and_second_topology_report_failure(self):
+        circuits = self.topo.opera(nb_node=4, nb_link=1, guardband=True)
+        self.assertTrue(self.deploy_topo(circuits))
+        paths = self.routing.routing_direct(self.net.get_topo())
+        self.assertTrue(self.net.deploy_routing(paths, routing_mode="Per-hop"))
+        self.deployer.deploy_tors.assert_called_once()
+        with self.assertLogs("openoptics.backends.tofino.backend", "WARNING"):
+            self.assertFalse(self.net.deploy_routing(paths, routing_mode="Per-hop"))
+            with self.assertRaisesRegex(RuntimeError, "OCS refused"):
+                self.net.deploy_topo(circuits, start_fresh=True)
+        self.deployer.deploy_tors.assert_called_once()
+        self.deployer.deploy_ocs.assert_called_once()
+
+
+class TestTofinoDeployTrigger(unittest.TestCase):
+
+    def setUp(self):
+        from unittest.mock import MagicMock
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.run_dir = self._tmp.name
+        self.backend = _tofino_backend(
+            self.run_dir, _tofino_config([_logical_tor(i, i) for i in range(4)]))
+        self.backend._deployer = MagicMock()
+
+    def tor_json(self, tor_id):
+        path = os.path.join(self.run_dir, "openoptics-tor", f"tor_entries_tor{tor_id}.json")
+        with open(path) as f:
+            return json.load(f)
+
+    def test_tors_without_entries_are_deployed_at_the_end_of_a_routing(self):
+        self.backend.load_table("tor0", [_vlb_entry()])
+        self.backend._deployer.deploy_tors.assert_not_called()
+
+        self.backend.finish_routing()
+
+        self.backend._deployer.deploy_tors.assert_called_once()
+        self.assertEqual(len(self.tor_json(0)["source_routing_entries"]), 1)
+        for tor_id in (1, 2, 3):
+            self.assertEqual(self.tor_json(tor_id)["source_routing_entries"], [])
+
+    def test_finish_routing_does_not_deploy_twice(self):
+        for tor_id in range(4):
+            self.backend.load_table(f"tor{tor_id}", [_vlb_entry()])
+        self.backend._deployer.deploy_tors.assert_called_once()
+        self.backend.finish_routing()
+        self.backend._deployer.deploy_tors.assert_called_once()
+
+    def test_routing_entries_after_the_deployment_are_refused(self):
+        self.backend.load_table("tor0", [_vlb_entry()])
+        self.backend.finish_routing()
+        with self.assertLogs("openoptics.backends.tofino.backend", "WARNING") as logs:
+            self.assertFalse(self.backend.load_table("tor1", [_vlb_entry()]))
+        self.assertIn("already deployed", logs.output[0])
+        self.backend._deployer.deploy_tors.assert_called_once()
+
+    def test_failed_tor_deployment_still_collects_the_ocs_deployment(self):
+        from concurrent.futures import Future
+        ocs = Future()
+        ocs.set_exception(RuntimeError("OCS setup failed"))
+        self.backend._ocs_future = ocs
+        self.backend._deployer.deploy_tors.side_effect = RuntimeError("ToR setup failed")
+        self.backend.load_table("tor0", [_vlb_entry()])
+        with self.assertLogs("openoptics.backends.tofino.backend", "ERROR") as logs:
+            with self.assertRaisesRegex(RuntimeError, "ToR setup failed"):
+                self.backend.finish_routing()
+        self.assertIn("OCS setup failed", logs.output[0])
+        self.assertFalse(self.backend._tors_deployed)
+
+    def test_failed_ocs_deployment_is_reported_once_and_leaves_nothing_pending(self):
+        from concurrent.futures import Future
+        ocs = Future()
+        ocs.set_exception(RuntimeError("OCS setup failed"))
+        self.backend._ocs_future = ocs
+        self.backend.load_table("tor0", [_vlb_entry()])
+        with self.assertRaisesRegex(RuntimeError, "OCS setup failed"):
+            self.backend.finish_routing()
+        self.assertFalse(self.backend._tors_deployed)
+        self.assertEqual(dict(self.backend._pending_tor_entries), {})
+        self.assertIsNone(self.backend._ocs_future)
+
+    def test_retry_after_a_failed_deployment_starts_clean(self):
+        self.backend._deployer.deploy_tors.side_effect = RuntimeError("ToR setup failed")
+        self.backend.load_table("tor0", [_vlb_entry()])
+        with self.assertRaises(RuntimeError):
+            self.backend.finish_routing()
+        self.backend._deployer.deploy_tors.side_effect = None
+        self.backend.load_table("tor1", [_vlb_entry()])
+        self.backend.finish_routing()
+        self.assertEqual(self.tor_json(0)["source_routing_entries"], [])
+        self.assertEqual(len(self.tor_json(1)["source_routing_entries"]), 1)
+
+    def test_deploy_routing_finishes_the_routing(self):
+        # BaseNetwork has to call the hook, or ToRs without entries never deploy.
+        from helpers import FakeBackend
+        from openoptics import OpticalRouting, OpticalTopo
+        from openoptics.Toolbox import BaseNetwork
+        backend = FakeBackend(nb_node=4)
+        with patch("openoptics.Toolbox.create_backend", return_value=backend):
+            net = BaseNetwork(name="t", backend="Mininet", nb_node=4,
+                              time_slice_duration_ms=128, use_webserver=False)
+        net.deploy_topo(OpticalTopo.round_robin(nb_node=4))
+        with patch.object(backend, "finish_routing") as finish:
+            net.deploy_routing(OpticalRouting.routing_direct(net.get_topo()))
+        finish.assert_called_once_with()
+
+    def test_entries_beyond_the_p4_table_size_are_refused_before_deploying(self):
+        size = self.backend._p4_table_size(
+            "openoptics-tor/p4src/routing.p4", "time_flow_table_source")
+        self.assertIsNotNone(size)
+        self.backend.load_table("tor0", [_vlb_entry(ts) for ts in range(size + 1)])
+        with self.assertRaisesRegex(ValueError, "time_flow_table_source, which holds %d" % size):
+            self.backend.finish_routing()
+        self.backend._deployer.deploy_tors.assert_not_called()
+
+
+class TestTofinoSetupScript(unittest.TestCase):
+    """A setup script that did not reach its last line is a failed deployment."""
+
+    DONE = "[OpenOptics] Setup complete"
+
+    def run_setup(self, output=None, error=None):
+        from unittest.mock import MagicMock
+        from openoptics.backends.tofino.deploy import TofinoDeployer
+        ssh = MagicMock()
+        if error is not None:
+            ssh.exec_command.side_effect = error
+        else:
+            stdout = MagicMock()
+            stdout.read.return_value = output.encode()
+            stdout.channel.recv_exit_status.return_value = 0
+            ssh.exec_command.return_value = (MagicMock(), stdout, MagicMock())
+        with tempfile.TemporaryDirectory() as tmp:
+            TofinoDeployer({}, tofino_repo=tmp)._run_setup_via_bfshell(
+                ssh, role="tor", remote_workdir="/tmp/openoptics",
+                subdir="openoptics-tor", setup_script="setup_tor.py",
+                done_marker=self.DONE,
+            )
+
+    def test_complete_output_passes(self):
+        self.run_setup("[OpenOptics] Loaded 24 per-hop entries\n%s on sw (tors: [0])\n" % self.DONE)
+
+    def test_script_that_stopped_half_way_raises(self):
+        output = "[OpenOptics] Loaded 24 per-hop entries\nTraceback (most recent call last):\nKeyError: 3\n"
+        with self.assertRaisesRegex(RuntimeError, "did not finish") as ctx:
+            self.run_setup(output)
+        self.assertIn("KeyError: 3", str(ctx.exception))
+
+    def test_marker_quoted_in_a_traceback_does_not_count(self):
+        output = ('  File "setup_tor.py", line 594\n'
+                  '    print(f"%s on {hostname}")\nSyntaxError: invalid syntax\n' % self.DONE)
+        with self.assertRaisesRegex(RuntimeError, "did not finish"):
+            self.run_setup(output)
+
+    def test_ssh_failure_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "could not be run"):
+            self.run_setup(error=OSError("channel closed"))
+
+
+
+@unittest.skipUnless(HAS_MININET, "Mininet not installed")
+class TestMininetHostsPerTor(unittest.TestCase):
+
+    def test_more_than_one_host_per_tor_is_refused(self):
+        from openoptics.backends.mininet.backend import MininetBackend
+
+        with patch("openoptics.backends.mininet.backend.Topo") as topo, \
+             patch("os.system") as system:
+            with self.assertRaisesRegex(NotImplementedError, "nb_host_per_tor=2"):
+                MininetBackend().setup(
+                    nb_node=2,
+                    nb_host_per_tor=2,
+                    nb_link=1,
+                    nb_time_slices=1,
+                    time_slice_duration_us=128_000,
+                    guardband_us=25_000,
+                    calendar_queue_mode=0,
+                )
+        topo.assert_not_called()
+        system.assert_not_called()
 
 
 if __name__ == "__main__":
