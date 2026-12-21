@@ -166,6 +166,7 @@ packages = [
     "*.local.toml",
     "secrets.local.toml",
     "openoptics-tofino.toml",  # filled-in config written by openoptics-gen-config
+    "**/openoptics-tofino.toml",
     "core",       # leftover Linux coredumps from debugging runs
     "**/core",
     "core.*",
@@ -173,7 +174,10 @@ packages = [
     "*.core",
     # Local leftovers that the catch-all globs of the P4/Tofino trees would ship.
     "*.log",
+    "nohup.out",
+    "**/nohup.out",
     "*.pcap",
+    "*.pcapng",
     "*.pem",
     "*.key",
     "id_rsa*",
