@@ -60,7 +60,7 @@ class BaseNetwork:
 
         Args:
             name (str): Name of the network
-            backend (str): Backend of OpenOptics. "Mininet", "Testbed", or "ns3"
+            backend (str): Backend of OpenOptics. "Mininet", "Tofino", or "ns3"
             nb_node (int): Number of nodes in the network
             nb_link (int, optional): Number of links per node (defaults to 1)
             nb_host_per_tor (int, optional): Number of hosts per ToR (defaults to 1)

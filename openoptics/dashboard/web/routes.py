@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from ..storage.repository import Repository
@@ -56,8 +56,11 @@ def api_epochs(request: Request):
     ]
 
 
+# SQLite integers are 64-bit: a larger id is a bad request, not a server error.
+_EPOCH_ID = Path(..., ge=0, le=2**63 - 1)
+
 @router.get("/api/epochs/{epoch_id}")
-def api_epoch(request: Request, epoch_id: int):
+def api_epoch(request: Request, epoch_id: int = _EPOCH_ID):
     e = _repo(request).get_epoch(epoch_id)
     if e is None:
         raise HTTPException(status_code=404, detail="epoch not found")
@@ -72,11 +75,19 @@ def api_epoch(request: Request, epoch_id: int):
 @router.get("/api/epochs/{epoch_id}/metrics")
 def api_epoch_metrics(
     request: Request,
-    epoch_id: int,
+    epoch_id: int = _EPOCH_ID,
     metric_type: Optional[str] = None,
     device: Optional[str] = None,
+    since: Optional[int] = Query(None, ge=0, le=2**63 - 1),  # SQLite integer
+    limit: Optional[int] = Query(None, ge=1),
 ):
     """Return samples for an epoch, grouped by ``(metric_type, device, labels)``.
+
+    At most ``limit`` samples are returned, the most recent ones; ``limit`` is
+    capped at (and defaults to) ``DashboardConfig.history_max_samples``. When
+    older samples were left out, the ``X-Samples-Truncated`` response header
+    is ``true``. ``since`` keeps samples with ``timestep >= since``
+    (microseconds since the epoch began).
 
     Response shape::
 
@@ -93,7 +104,16 @@ def api_epoch_metrics(
     if repo.get_epoch(epoch_id) is None:
         raise HTTPException(status_code=404, detail="epoch not found")
 
-    samples = repo.query_samples(epoch_id, metric_type=metric_type, device=device)
+    cap = request.app.state.config.history_max_samples
+    limit = min(limit or cap, cap)
+    # One more than asked for, to learn whether anything was left out.
+    samples = repo.query_samples(
+        epoch_id, metric_type=metric_type, device=device,
+        since=since, limit=limit + 1,
+    )
+    truncated = len(samples) > limit
+    if truncated:
+        samples = samples[-limit:]
     grouped: Dict[str, Dict[tuple, dict]] = defaultdict(dict)
 
     for s in samples:
@@ -108,9 +128,14 @@ def api_epoch_metrics(
             }
         group[key]["series"].append([s.timestep, s.value])
 
-    return {mt: list(series.values()) for mt, series in grouped.items()}
+    # A JSONResponse as is: FastAPI's own encoding of a returned dict walks
+    # every point and takes longer than the query.
+    return JSONResponse(
+        {mt: list(series.values()) for mt, series in grouped.items()},
+        headers={"X-Samples-Truncated": "true" if truncated else "false"},
+    )
 
 
 @router.get("/api/epochs/{epoch_id}/devices")
-def api_epoch_devices(request: Request, epoch_id: int):
+def api_epoch_devices(request: Request, epoch_id: int = _EPOCH_ID):
     return _repo(request).distinct_devices(epoch_id)

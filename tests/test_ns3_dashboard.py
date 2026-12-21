@@ -79,14 +79,15 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
             sink = Ns3MetricSink()
             sink.bind(repo, EventBroker(queue_size=4), epoch.id)
             sink.on_ocs_snapshot(500_000, 42, 3)
+            sink.flush()   # rows are written in batches
 
             rows = sqlite3.connect(self.db_path).execute(
                 "SELECT metric_type, device, value, timestep FROM metric_samples "
                 "ORDER BY metric_type"
             ).fetchall()
             expected = {
-                ("drop_count", "ocs", 3.0, 500),
-                ("ocs_forward", "ocs", 42.0, 500),
+                ("drop_count", "ocs", 3.0, 500_000),
+                ("ocs_forward", "ocs", 42.0, 500_000),
             }
             self.assertEqual(set(rows), expected)
         finally:
@@ -105,6 +106,7 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
             sink.on_tor_snapshot(
                 2_000_000, 2, 10, 7, 1, 5, 3, 5000, 6000, 4,
             )
+            sink.flush()
             rows = sqlite3.connect(self.db_path).execute(
                 "SELECT metric_type, device, value, timestep FROM metric_samples "
                 "ORDER BY metric_type"
@@ -112,14 +114,14 @@ class Ns3MetricSinkPureUnitTests(unittest.TestCase):
             self.assertEqual(
                 set(rows),
                 {
-                    ("drop_count",         "tor2", 1.0, 2000),
-                    ("queue_bytes",        "tor2", 5000.0, 2000),
-                    ("queue_depth",        "tor2", 5.0, 2000),
-                    ("queue_peak_bytes",   "tor2", 6000.0, 2000),
-                    ("queue_peak",         "tor2", 3.0, 2000),
-                    ("tor_delivered",      "tor2", 7.0, 2000),
-                    ("tor_forwarded",      "tor2", 10.0, 2000),
-                    ("tor_held",           "tor2", 4.0, 2000),
+                    ("drop_count",         "tor2", 1.0, 2_000_000),
+                    ("queue_bytes",        "tor2", 5000.0, 2_000_000),
+                    ("queue_depth",        "tor2", 5.0, 2_000_000),
+                    ("queue_peak_bytes",   "tor2", 6000.0, 2_000_000),
+                    ("queue_peak",         "tor2", 3.0, 2_000_000),
+                    ("tor_delivered",      "tor2", 7.0, 2_000_000),
+                    ("tor_forwarded",      "tor2", 10.0, 2_000_000),
+                    ("tor_held",           "tor2", 4.0, 2_000_000),
                 },
             )
         finally:
@@ -277,7 +279,7 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
                 [t for (t,) in conn.execute(
                     "SELECT timestep FROM metric_samples "
                     "WHERE metric_type = 'ocs_forward' ORDER BY id")],
-                list(range(0, 300, 10)),
+                list(range(0, 300_000, 10_000)),   # microseconds
             )
 
     def test_snapshot_interval_override(self):
@@ -307,7 +309,7 @@ class Ns3DashboardEndToEndTests(unittest.TestCase):
                 [t for (t,) in conn.execute(
                     "SELECT timestep FROM metric_samples "
                     "WHERE metric_type = 'ocs_forward' ORDER BY id")],
-                list(range(0, 100, 3)),
+                list(range(0, 100_000, 3_000)),
             )
 
     def test_phase_shifted_workload_records_queue_depth(self):

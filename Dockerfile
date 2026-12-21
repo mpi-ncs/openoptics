@@ -122,6 +122,6 @@ WORKDIR /root
 #     openoptics-gen-examples        # copies bundled examples/ into cwd
 #     python3 examples/mininet_routing_direct_perhop.py
 #
-# BMv2 targets, `mn`, Redis, Thrift, Django and Channels are all prebuilt in
-# this image so the pip install at container entry only pulls the pure-Python
-# pieces.
+# BMv2 targets, `mn` and Thrift are prebuilt in this image, and the dashboard
+# stack (FastAPI, Uvicorn, Jinja2) is already installed, so the pip install at
+# container entry only pulls the pure-Python pieces.

@@ -55,9 +55,10 @@ mininet = ["openoptics[dashboard]", "mininet>=2.3.0.dev6", "thrift>=0.22.0"]
 # `openoptics[dashboard]`: pip's resolver silently drops self-referential
 # extras during editable reinstalls, so the chain doesn't actually pull
 # matplotlib / fastapi / uvicorn / jinja2 in.  Keep these four lists in sync
-# with the standalone `dashboard` extra below.
+# with the standalone `dashboard` extra below.  fastapi>=0.108 brings
+# Starlette>=0.29, the first with `TemplateResponse(request, name)`.
 tofino  = [
-    "fastapi>=0.100",
+    "fastapi>=0.108",
     "uvicorn[standard]>=0.23",
     "jinja2>=3.1",
     "matplotlib>=3.5",
@@ -65,7 +66,7 @@ tofino  = [
     "tomli; python_version < '3.11'",
 ]
 ns3     = [
-    "fastapi>=0.100",
+    "fastapi>=0.108",
     "uvicorn[standard]>=0.23",
     "jinja2>=3.1",
     "matplotlib>=3.5",
@@ -78,7 +79,7 @@ dashboard = [
     # FastAPI + Uvicorn replace Django + Channels + Redis: everything runs
     # in-process, no subprocess, no external services. Jinja2 is only for
     # rendering the single page shell; all data flows through JSON/WS.
-    "fastapi>=0.100",
+    "fastapi>=0.108",
     "uvicorn[standard]>=0.23",
     "jinja2>=3.1",
     "matplotlib>=3.5",
@@ -145,21 +146,18 @@ packages = [
     "*.py",
     "*.md",
     "*.sh",
-    "*.toml",
 ]
 "openoptics._bundled_tutorials" = [
     "*.py",
     "*.md",
     "*.sh",
     "*.pdf",
-    "*.toml",
 ]
 "openoptics._bundled_tutorials.solutions" = [
     "*.py",
     "*.md",
     "*.sh",
     "*.pdf",
-    "*.toml",
 ]
 
 [tool.setuptools.exclude-package-data]
@@ -168,8 +166,31 @@ packages = [
     "*.pyc",
     "*.local.toml",
     "secrets.local.toml",
+    "openoptics-tofino.toml",  # filled-in config written by openoptics-gen-config
+    "**/openoptics-tofino.toml",
     "core",       # leftover Linux coredumps from debugging runs
+    "**/core",
+    "core.*",
+    "**/core.*",
     "*.core",
+    # Local leftovers that the catch-all globs of the P4/Tofino trees would ship.
+    "*.log",
+    "nohup.out",
+    "**/nohup.out",
+    "*.pcap",
+    "*.pcapng",
+    "*.pem",
+    "*.key",
+    "id_rsa*",
+    "**/id_rsa*",
+    "id_ed25519*",
+    "**/id_ed25519*",
+    ".env",
+    "**/.env",
+    ".env.*",
+    "**/.env.*",
+    "CLAUDE.md",
+    "**/CLAUDE.md",
 ]
 # BMv2 custom switch C++ source: compiled into /behavioral-model/targets/ during
 # the Docker image build and referenced at runtime by absolute path — never read

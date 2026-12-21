@@ -25,9 +25,21 @@ class DashboardConfig:
     poll_interval_s: float = 1.0
     state_dir: Path = field(default_factory=_default_state_dir)
 
-    # Live-feed queue size per WebSocket subscriber. When full, oldest is dropped
-    # (live view is not lossless by design; full history is always in the DB).
+    # Live-feed queue size per WebSocket subscriber, in messages. A polling
+    # collector sends one message per tick, whatever the network size. When
+    # full, oldest is dropped (live view is not lossless by design; full
+    # history is always in the DB).
     live_queue_size: int = 256
+
+    # Most samples the history endpoint returns for one page load (the most
+    # recent ones); a request may ask for fewer.
+    history_max_samples: int = 50_000
+
+    # Topology image: at most this many time slices are drawn (the image says
+    # so when slices are left out), at this resolution.
+    topo_max_slices: int = 16
+    topo_max_cols: int = 4      # time slices per image row
+    topo_dpi: int = 100
 
     @property
     def db_path(self) -> Path:

@@ -471,18 +471,25 @@ def get_nb_links_from_circuits(circuits: list):
     return max_port + 1
 
 
-def draw_topo(slice_to_topo):
+def draw_topo(slice_to_topo, max_slices=None, max_cols=8, use_pyplot=True):
     """
     Draw the topology using matplotlib in a style that matches the dashboard
     card UI (indigo accent, slate text/edges, no axes, system-ish font).
 
+    Time slices are laid out in a grid, ``max_cols`` per row.
+
     Args:
         slice_to_topo: Dictionary mapping time slices to topology graphs
+        max_slices: Draw only the first ``max_slices`` time slices and say so
+            in the figure title. None draws all of them.
+        max_cols: Number of time slices per row.
+        use_pyplot: Create the figure with pyplot, so ``plt.show()`` displays
+            it. False builds a standalone figure that can only be saved
+            (``fig.savefig``); it needs no GUI and is safe in any thread.
 
     Returns:
         matplotlib figure object
     """
-    import matplotlib.pyplot as plt
 
     # Palette pulled from the dashboard CSS so the topology image reads as
     # part of the same UI, not a separate matplotlib surface.
@@ -498,7 +505,12 @@ def draw_topo(slice_to_topo):
     # per text element. Stick with matplotlib's always-available default.
     FONT_FAMILY   = "DejaVu Sans"
 
-    nb_time_slices = len(slice_to_topo)
+    nb_total_slices = len(slice_to_topo)
+    nb_time_slices = nb_total_slices
+    if max_slices is not None:
+        nb_time_slices = max(1, min(nb_total_slices, max_slices))
+    nb_cols = max(1, min(nb_time_slices, max_cols))
+    nb_rows = -(-nb_time_slices // nb_cols)
     pos = nx.circular_layout(sorted(slice_to_topo[0].nodes))
 
     xs = [p[0] for p in pos.values()]
@@ -507,41 +519,80 @@ def draw_topo(slice_to_topo):
     xlim = (min(xs) - pad, max(xs) + pad)
     ylim = (min(ys) - pad, max(ys) + pad)
 
-    fig, axs = plt.subplots(
-        1, nb_time_slices,
-        figsize=(3.4 * nb_time_slices, 3.4),
-        constrained_layout=True,
+    fig_kwargs = dict(
+        figsize=(3.4 * nb_cols, 3.4 * nb_rows), constrained_layout=True
     )
+    if use_pyplot:
+        import matplotlib.pyplot as plt
+        fig = plt.figure(**fig_kwargs)
+    else:
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+        fig = Figure(**fig_kwargs)
+        FigureCanvasAgg(fig)
     fig.patch.set_facecolor(CARD_BG)
 
-    if nb_time_slices == 1:
-        axs = [axs]
+    axs = fig.subplots(nb_rows, nb_cols, squeeze=False).flatten()
+    for ax in axs[nb_time_slices:]:
+        ax.set_axis_off()   # unused cells of the last row
+    axs = axs[:nb_time_slices]
+    if nb_time_slices < nb_total_slices:
+        fig.suptitle(
+            f"showing {nb_time_slices} of {nb_total_slices} time slices",
+            color=TITLE_COLOR, fontsize=10, fontfamily=FONT_FAMILY,
+        )
 
-    node_size = 1100  # passed to both nodes and edges so arrow heads stop
-                      # at the actual node boundary, not the default 300.
+    # On the circle, nodes of this size touch from 16 nodes up: shrink them
+    # (and their labels) beyond that so they do not merge into a ring.
+    shrink = min(1.0, 16 / max(1, len(pos)))
+    node_size = 1100 * shrink ** 2  # passed to both nodes and edges so arrow
+                                    # heads stop at the actual node boundary,
+                                    # not the default 300.
     for time_slice, ax in enumerate(axs):
         g = slice_to_topo[time_slice]
         # Self-loops render as tiny arcs occluded by the node fill, so skip
         # them in the image. They remain in the graph for routing/telemetry.
         edges = [(u, v) for u, v in g.edges() if u != v]
         ax.set_facecolor(CARD_BG)
-        nx.draw_networkx_edges(
-            g,
-            pos=pos, ax=ax,
-            edgelist=edges,
-            node_size=node_size,
-            edge_color=EDGE_COLOR,
-            width=2.0,
-            arrowsize=22,
-            arrowstyle="-|>",
-            alpha=0.9,
-        )
+        # A circuit in both directions is one plain line; only one-way
+        # circuits get an arrow. Arrows are by far the slowest thing to
+        # draw, and most topologies have none that are needed.
+        two_way, one_way, seen = [], [], set()
+        for u, v in edges:
+            if g.is_directed() and not g.has_edge(v, u):
+                one_way.append((u, v))
+            elif frozenset((u, v)) not in seen:
+                seen.add(frozenset((u, v)))
+                two_way.append((u, v))
+        if two_way:
+            nx.draw_networkx_edges(
+                g,
+                pos=pos, ax=ax,
+                edgelist=two_way,
+                edge_color=EDGE_COLOR,
+                width=2.0 * max(shrink, 0.4),
+                arrows=False,
+                alpha=0.9,
+            )
+        if one_way:
+            nx.draw_networkx_edges(
+                g,
+                pos=pos, ax=ax,
+                edgelist=one_way,
+                node_size=node_size,
+                edge_color=EDGE_COLOR,
+                width=2.0 * max(shrink, 0.4),
+                arrows=True,
+                arrowsize=22 * max(shrink, 0.4),
+                arrowstyle="-|>",
+                alpha=0.9,
+            )
         nx.draw_networkx_nodes(
             g,
             pos=pos, ax=ax,
             node_color=NODE_FILL,
             edgecolors=NODE_BORDER,
-            linewidths=1.5,
+            linewidths=1.5 * shrink,
             node_size=node_size,
         )
         nx.draw_networkx_labels(
@@ -549,7 +600,7 @@ def draw_topo(slice_to_topo):
             pos=pos, ax=ax,
             font_color=LABEL_COLOR,
             font_family=FONT_FAMILY,
-            font_size=13,
+            font_size=13 * shrink,
             font_weight="semibold",
         )
         ax.set_xlim(*xlim)
