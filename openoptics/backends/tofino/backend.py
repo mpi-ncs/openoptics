@@ -257,7 +257,9 @@ class TofinoBackend(BackendBase):
                 all_ports = set()
                 for tcfg in logical_tors:
                     ports = (
-                        tcfg.get("ocs_ports", [])
+                        # ToR side of each uplink
+                        [pair[0] for pair in tcfg.get("tor_ocs_port_pairs", [])
+                         if isinstance(pair, (list, tuple)) and len(pair) == 2]
                         + tcfg.get("server_ports", [])
                         + [tcfg.get("electrical_port", "")]
                     )
@@ -420,6 +422,12 @@ class TofinoBackend(BackendBase):
     def stop(self) -> None:
         """Kill remote control-plane processes and close SSH connections."""
         if self._deployer is not None:
+            # An OCS deployment still under way would start its processes
+            # after they were killed here: let it end first.
+            try:
+                self._wait_for_ocs()
+            except Exception as exc:
+                logger.warning("The OCS deployment failed: %s", exc)
             try:
                 self._deployer.stop_all()
             except Exception as exc:
@@ -1144,14 +1152,15 @@ class TofinoBackend(BackendBase):
         nb_cols = self._nb_node * self._nb_link
         schedule = [[-1] * nb_cols for _ in range(self._nb_time_slices)]
 
-        self._port_to_next.clear()
+        # Kept only if the schedule is accepted below.
+        port_to_next: Dict[tuple, int] = {}
         for slice_id, graph in slice_to_topo.items():
             for node1, node2, attr in graph.edges(data=True):
                 port1, port2 = attr["port1"], attr["port2"]
                 schedule[slice_id][node1 * self._nb_link + port1] = node2
                 schedule[slice_id][node2 * self._nb_link + port2] = node1
-                self._port_to_next[(slice_id, node1, port1)] = node2
-                self._port_to_next[(slice_id, node2, port2)] = node1
+                port_to_next[(slice_id, node1, port1)] = node2
+                port_to_next[(slice_id, node2, port2)] = node1
 
         # Validate: the Tofino AFC logic requires guardband slices (at least
         # one -1 per port column) so find_connection_windows() can parse the
@@ -1176,12 +1185,25 @@ class TofinoBackend(BackendBase):
                         f"Tofino backend needs a circuit on every uplink, but "
                         f"node {node} port {port} has none in any time slice."
                     )
+                idle = [ts for ts in range(len(column))
+                        if column[ts] == -1 and column[ts - 1] == -1]
+                if idle:
+                    # setup_tor.py turns every guardband slice into the end of
+                    # a queue window; a second one in a row gives an empty window.
+                    raise ValueError(
+                        f"Tofino backend cannot load a schedule in which an "
+                        f"uplink is dark for two time slices in a row, but "
+                        f"node {node} port {port} is dark in slices "
+                        f"{(idle[0] - 1) % len(column)} and {idle[0]}. Every "
+                        f"guardband slice must follow a slice with a circuit."
+                    )
                 # setup_tor.py adds one entry per guardband slice of the port.
                 self._check_table_fits(
                     f"ToR {node} port {port}", "openoptics-tor/p4src/queue.p4",
                     "tb_set_new_slice_for_p## P ##", column.count(-1),
                 )
 
+        self._port_to_next = port_to_next
         for out_dir in _DEPLOY_SUBDIRS:
             schedule_path = self._run_dir / out_dir / "schedule.txt"
             with open(schedule_path, "w") as f:

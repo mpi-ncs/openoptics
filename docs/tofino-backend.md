@@ -249,7 +249,9 @@ topology generators).
    or earlier, as soon as every ToR has entries. The tables are loaded once:
    routing entries that arrive after that are refused with a warning. The backend refuses entries
    that exceed the size of their P4 table, and `deploy_topo` refuses a schedule
-   with an uplink that never has a circuit or without guardband slices. It then writes the JSON
+   with an uplink that never has a circuit, without guardband slices, or with
+   an uplink that is dark for two slices in a row (as `round_robin` gives for an
+   odd number of nodes). It then writes the JSON
    config files (`openoptics_config.json`, `ocs_entries.json`,
    `tor_entries_tor{N}.json`) to `run_dir` and invokes the deployer, which
    uploads the sources and then these files on top of them. They contain

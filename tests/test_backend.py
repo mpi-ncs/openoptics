@@ -11,7 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))  # helpers
@@ -489,6 +489,21 @@ class TestTofinoScheduleCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "node 2 port 0 has none"):
             backend.gen_schedule(_slices(4, 2, {0: [(0, 1)]}))
 
+    def test_uplink_dark_for_two_slices_in_a_row_is_refused(self):
+        # 3 nodes: in every active slice one node has no partner.
+        backend = self.backend(nb_node=3, nb_slices=6)
+        with self.assertRaisesRegex(ValueError, "dark for two time slices in a row"):
+            backend.gen_schedule(_slices(3, 6, {0: [(0, 1)], 2: [(0, 2)], 4: [(1, 2)]}))
+
+    def test_refused_schedule_keeps_the_previous_next_hops(self):
+        backend = self.backend(nb_node=2, nb_slices=2)
+        backend.gen_schedule(_slices(2, 2, {0: [(0, 1)]}))
+        before = dict(backend._port_to_next)
+        self.assertTrue(before)
+        with self.assertRaises(ValueError):
+            backend.gen_schedule(_slices(2, 2, {0: [(0, 1)], 1: [(0, 1)]}))   # no guardband
+        self.assertEqual(backend._port_to_next, before)
+
     def test_more_guardband_slices_than_the_reset_table_holds_are_refused(self):
         size = self.backend(2, 2)._p4_table_size(
             "openoptics-tor/p4src/queue.p4", "tb_set_new_slice_for_p## P ##")
@@ -500,6 +515,27 @@ class TestTofinoScheduleCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "needs %d entries" % (size + 1)):
             backend.gen_schedule(
                 _slices(2, nb_slices, {ts: [(0, 1)] for ts in range(0, nb_slices, 2)}))
+
+
+class TestTofinoStop(unittest.TestCase):
+
+    def test_stop_kills_nothing_on_the_end_hosts(self):
+        from openoptics.backends.tofino.deploy import TofinoDeployer
+        deployer = TofinoDeployer.__new__(TofinoDeployer)
+        switch, server = MagicMock(), MagicMock()
+        deployer._ssh_clients = {"tor-switch-1": switch, "server_10.0.0.1": server}
+        deployer._close_all = MagicMock()
+        deployer.stop_all()
+        self.assertIn("pkill", switch.exec_command.call_args.args[0])
+        server.exec_command.assert_not_called()
+        deployer._close_all.assert_called_once()
+
+    def test_two_tors_cannot_share_an_uplink_port(self):
+        tors = [_logical_tor(0, 0), _logical_tor(1, 1)]
+        tors[1]["tor_ocs_port_pairs"] = [list(tors[0]["tor_ocs_port_pairs"][0])]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "Port conflict"):
+                _tofino_backend(tmp, _tofino_config(tors), nb_node=2)
 
 
 class TestTofinoDeployTrigger(unittest.TestCase):

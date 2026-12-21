@@ -266,6 +266,8 @@ class TofinoDeployer:
         """Kill control-plane processes on all switches via SSH."""
         kill_cmd = "sudo pkill -9 -x openoptics_tor; sudo pkill -9 -x ocs; sudo pkill -9 -x bf_switchd; sleep 2"
         for sw_key, ssh in self._ssh_clients.items():
+            if sw_key.startswith("server_"):
+                continue  # an end host, cached by connect_server(): nothing to kill
             try:
                 logger.info("Stopping control plane on %s ...", sw_key)
                 stdin, stdout, stderr = ssh.exec_command(kill_cmd)
