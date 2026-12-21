@@ -298,7 +298,7 @@ class BaseNetwork:
 
         ocs_entries = utils.gen_ocs_commands(ocs_slice_port1_port2)
 
-        self._backend.load_table(
+        return self._backend.load_table(
             switch_name="ocs",
             entries=ocs_entries,
             print_flag=False,
@@ -393,8 +393,11 @@ class BaseNetwork:
                         if prev_circuits != circuits:
                             prev_circuits = circuits
                             with self.reconfig_lock:
-                                self.pause_calendar_queue()
+                                paused = self.pause_calendar_queue()
                                 try:
+                                    if not paused:
+                                        # Do not move circuits under live traffic.
+                                        raise RuntimeError("Could not pause the calendar queues.")
                                     if not self.deploy_topo(circuits, start_fresh=True):
                                         raise RuntimeError("Topology deployment failed.")
                                 finally:
@@ -466,6 +469,8 @@ class BaseNetwork:
                 raise ValueError(
                     f"Invalid port {port}. Only ports 0 to {self.nb_link - 1} are valid with nb_link={self.nb_link}."
                 )
+        # Plain ints: a NumPy integer cannot be written to the backends' JSON.
+        port1, port2 = int(port1), int(port2)
 
         if time_slice not in self.slice_to_topo.keys():
             for added_time_slice in range(time_slice + 1):
@@ -586,6 +591,7 @@ class BaseNetwork:
         # Nothing reaches the switches until the whole topology is accepted;
         # a refused one leaves the network as it was.
         previous = (copy.deepcopy(self.slice_to_topo), self.nb_time_slices)
+        told_backend = False
         try:
             if not self._apply_circuits(circuits, start_fresh, nb_time_slices_hint):
                 self.slice_to_topo, self.nb_time_slices = previous
@@ -594,6 +600,7 @@ class BaseNetwork:
             if self.nodes_created and nb_time_slices != previous[1]:
                 # The backend may refuse.
                 self._backend.set_nb_time_slices(nb_time_slices)
+                told_backend = True
             self.nb_time_slices = nb_time_slices
 
             created = self.nodes_created
@@ -603,8 +610,6 @@ class BaseNetwork:
 
             if hasattr(self._backend, 'gen_schedule'):
                 self._backend.gen_schedule(self.slice_to_topo)
-            if created:
-                self.dashboard.update_topology(self.slice_to_topo)
 
             print("Deploying optical topologies...")
 
@@ -612,11 +617,16 @@ class BaseNetwork:
                 switch_name="ocs",
                 table="ocs_schedule",
             )
-            self.setup_ocs()
+            if self.setup_ocs() is False:
+                raise RuntimeError("The OCS refused the schedule.")
         except Exception:
             self.slice_to_topo, self.nb_time_slices = previous
+            if told_backend:
+                self._backend.set_nb_time_slices(previous[1])
             raise
 
+        if created:
+            self.dashboard.update_topology(self.slice_to_topo)
         return True
 
     def _apply_circuits(self, circuits, start_fresh, nb_time_slices_hint) -> bool:
@@ -658,21 +668,27 @@ class BaseNetwork:
 
         return self.slice_to_topo[time_slice]
 
-    def pause_calendar_queue(self):
+    def pause_calendar_queue(self) -> bool:
         """Pause traffic before reconfigure topology. Used in TA architecture.
 
         Sets the active queue for each node to itself, as no pkts should be there,
         this effectively pauses the calendar queues during topology reconfiguration.
+
+        Returns:
+            bool: Whether every node took the change.
         """
+        paused = True
         for node1, node2, attr in nx.to_edgelist(self.slice_to_topo[0]):
             port1, port2 = attr["port1"], attr["port2"]
             assert port1 == 0 and port2 == 0, (
                 "Now control calendar queue only supports one link per node"
             )
 
-            self.device_manager.set_active_queue(f"tor{node1}", node1)
+            if self.device_manager.set_active_queue(f"tor{node1}", node1) is False:
+                paused = False
+        return paused
 
-    def activate_calendar_queue(self):
+    def activate_calendar_queue(self) -> bool:
         """Update active calendar queues based on the current topology, for traffic-aware.
 
         Each calendar queue buffers packets to a destination node.
@@ -685,6 +701,7 @@ class BaseNetwork:
         )
 
         topo = self.slice_to_topo[0]
+        activated = True
         for node in topo.nodes:
             active = node  # without a circuit the node stays paused
             for _, peer, attr in topo.out_edges(node, data=True):
@@ -692,7 +709,9 @@ class BaseNetwork:
                     "Now control calendar queue only supports one link per node"
                 )
                 active = peer
-            self.device_manager.set_active_queue(f"tor{node}", active)
+            if self.device_manager.set_active_queue(f"tor{node}", active) is False:
+                activated = False
+        return activated
 
     ##########################
     #        Routing         #

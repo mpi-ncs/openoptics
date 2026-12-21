@@ -18,6 +18,7 @@ class _Client:
     def __init__(self):
         self.busy = threading.Lock()
         self.overlaps = 0
+        self.calls = 0
         self.fail = False
 
     def _rpc(self):
@@ -27,6 +28,7 @@ class _Client:
             self.overlaps += 1
             return
         time.sleep(0.001)
+        self.calls += 1
         self.busy.release()
 
     def get_device_metric(self):
@@ -35,11 +37,14 @@ class _Client:
 
     def set_active_queue(self, qid):
         self._rpc()
+        return self.status
+
+    status = 0
 
 
 def _manager(client):
     manager = DeviceManager.__new__(DeviceManager)   # __init__ needs BMv2
-    manager._rpc_lock = threading.Lock()
+    manager._rpc_locks = {}
     manager._unreachable = set()
     manager.switch_clients = {"tor0": client}
     manager.ocs_standard_clients = {}
@@ -68,6 +73,18 @@ class TestDeviceManager(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(self.client.overlaps, 0)
+        self.assertEqual(self.client.calls, 90)
+
+    def test_a_busy_switch_does_not_hold_up_another(self):
+        other = _Client()
+        self.manager.switch_clients["tor1"] = other
+        with self.manager._rpc_lock("tor0"):
+            self.assertTrue(self.manager.set_active_queue("tor1", 2))
+
+    def test_queue_change_the_switch_refuses_is_reported(self):
+        self.client.status = 1      # a switch with time-based queues
+        with self.assertLogs("openoptics.DeviceManager", "WARNING"):
+            self.assertFalse(self.manager.set_active_queue("tor0", 2))
 
     def test_init_creates_the_lock(self):
         from unittest.mock import MagicMock, patch
@@ -77,7 +94,7 @@ class TestDeviceManager(unittest.TestCase):
         with patch.dict(sys.modules, {"tswitch_CLI": MagicMock(), "runtime_CLI": MagicMock()}), \
                 patch.object(sys, "path", list(sys.path)):
             manager = DeviceManager(backend, tor_ocs_ports=[0], nb_queue=4)
-        self.assertTrue(manager._rpc_lock.acquire(blocking=False))
+        self.assertTrue(manager._rpc_lock("tor0").acquire(blocking=False))
         self.assertEqual(manager._unreachable, set())
 
     def test_failed_queue_change_is_reported(self):

@@ -30,8 +30,9 @@ class DeviceManager:
 
         # A Thrift client is one socket and must not be used by two threads at
         # once; the dashboard collector, the traffic-aware thread and the CLI
-        # all call in here.
-        self._rpc_lock = threading.Lock()
+        # all call in here. One lock per switch, so that a slow switch does not
+        # hold up the others.
+        self._rpc_locks = {}
         self._unreachable = set()  # switches already reported
 
         self.switches = backend.get_tor_switches()
@@ -67,6 +68,10 @@ class DeviceManager:
         self._event_publisher = event_publisher
         self._ocs_counters_warned = False
 
+    def _rpc_lock(self, sw_name):
+        """The lock that serialises the RPCs to one switch."""
+        return self._rpc_locks.setdefault(sw_name, threading.Lock())
+
     def get_device_metric(self) -> dict:
         """
         Get device metric (queue depth, loss rate, latency, ...)
@@ -82,7 +87,7 @@ class DeviceManager:
         dict_device_metric = {}
         for sw_name, switch_client in self.switch_clients.items():
             try:
-                with self._rpc_lock:
+                with self._rpc_lock(sw_name):
                     device_metric = switch_client.get_device_metric()
                 self._unreachable.discard(sw_name)
                 dict_device_metric[sw_name] = {
@@ -136,7 +141,7 @@ class DeviceManager:
             per_port: dict = {}
             for port in range(nb_ports):
                 try:
-                    with self._rpc_lock:
+                    with self._rpc_lock(sw_name):
                         hit = std_client.bm_counter_read(0, self._OCS_HIT_COUNTER, port)
                         miss = std_client.bm_counter_read(0, self._OCS_MISS_COUNTER, port)
                 except Exception:
@@ -165,8 +170,11 @@ class DeviceManager:
             bool: Whether the switch took the change.
         """
         try:
-            with self._rpc_lock:
-                self.switch_clients[sw_name].set_active_queue(active_qid)
+            with self._rpc_lock(sw_name):
+                status = self.switch_clients[sw_name].set_active_queue(active_qid)
+            if status:
+                # The switch answers non-zero when it runs time-based queues.
+                raise RuntimeError(f"the switch refused (status {status})")
         except Exception as exc:
             logger.warning(
                 "Cannot set the active queue of %s to %s: %r", sw_name, active_qid, exc)

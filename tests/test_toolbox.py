@@ -669,6 +669,27 @@ class TestRefusedTopologyChangesNothing(unittest.TestCase):
         self.assertEqual(
             {ts: sorted(g.edges) for ts, g in self.net.slice_to_topo.items()}, self.edges)
 
+    def test_ocs_refuses_the_schedule(self):
+        self.backend.load_table = MagicMock(return_value=False)
+        with self.assertRaisesRegex(RuntimeError, "OCS refused"):
+            self.net.deploy_topo([(0, 0, 1, 0, 0)], start_fresh=True)
+        self.assertEqual(self.net.nb_time_slices, 3)
+
+    def test_backend_gets_the_old_slice_count_back(self):
+        self.backend.set_nb_time_slices = MagicMock()
+        self.backend.gen_schedule = MagicMock(side_effect=ValueError("no guardband"))
+        with self.assertRaises(ValueError):
+            self.net.deploy_topo([(0, 0, 1, 0, 0)], start_fresh=True)
+        self.assertEqual([c.args[0] for c in self.backend.set_nb_time_slices.call_args_list],
+                         [1, 3])
+
+    def test_numpy_ports_are_stored_as_plain_ints(self):
+        import json
+        import numpy as np
+        self.assertTrue(self.net.deploy_topo(
+            [(0, 0, 1, np.int64(1), np.int64(1))], start_fresh=True))
+        json.dumps([attr for _, _, attr in self.net.slice_to_topo[0].edges(data=True)])
+
     def test_cli_change_the_backend_refuses_is_undone(self):
         from openoptics.OpticalCLI import OpticalCLI
         cli = OpticalCLI.__new__(OpticalCLI)
@@ -733,6 +754,22 @@ class TestActivateCalendarQueue(unittest.TestCase):
         self.assertEqual(sorted(self.net.slice_to_topo[0].edges), before)
         node, peer = before[0]
         self.assertEqual(self.active()[f"tor{node}"], peer)
+
+    def test_circuits_do_not_move_if_the_queues_cannot_be_paused(self):
+        self.net.device_manager.get_device_metric.return_value = {}
+        self.net.device_manager.set_active_queue.return_value = False
+        self.net.start_monitor = MagicMock()
+        self.net.deploy_topo = MagicMock()
+        called = threading.Event()
+
+        def topo_func(nb_node, nb_link, traffic_matrix, prev_circuits):
+            called.set()
+            return [(0, 0, 2, 0, 0), (0, 1, 3, 0, 0)]
+
+        self.net.start_cli = lambda: called.wait(5) and time.sleep(0.2)
+        with self.assertRaisesRegex(RuntimeError, "topology update failed"):
+            self.net.start_traffic_aware(topo_func=topo_func, update_interval=60)
+        self.net.deploy_topo.assert_not_called()
 
     def test_topology_update_waits_for_a_running_cli_change(self):
         """The update thread holds off while the CLI is in the middle of a change."""
