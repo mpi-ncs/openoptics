@@ -814,4 +814,5 @@ class BaseNetwork:
         for src, entries in entry_dict.items():
             if not self.add_time_flow_entry(src, entries, routing_mode=routing_mode):
                 success = False
+        self._backend.finish_routing()
         return success
