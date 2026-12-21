@@ -196,6 +196,11 @@ class TestWebAPI(unittest.TestCase):
             "metric_type": "queue_depth", "device": "tor0",
             "labels": {"queue": 7}, "value": 7, "timestep": 123456})
 
+    def test_an_epoch_id_beyond_sqlite_integers_is_refused(self):
+        for suffix in ("", "/metrics", "/devices"):
+            r = self.client.get(f"/api/epochs/{2**63}{suffix}")
+            self.assertEqual(r.status_code, 422, suffix)
+
     def test_history_refuses_a_since_beyond_sqlite_integers(self):
         r = self.client.get(f"/api/epochs/{self.epoch.id}/metrics", params={"since": 10**30})
         self.assertEqual(r.status_code, 422)

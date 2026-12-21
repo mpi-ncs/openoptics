@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from ..storage.repository import Repository
@@ -56,8 +56,11 @@ def api_epochs(request: Request):
     ]
 
 
+# SQLite integers are 64-bit: a larger id is a bad request, not a server error.
+_EPOCH_ID = Path(..., ge=0, le=2**63 - 1)
+
 @router.get("/api/epochs/{epoch_id}")
-def api_epoch(request: Request, epoch_id: int):
+def api_epoch(request: Request, epoch_id: int = _EPOCH_ID):
     e = _repo(request).get_epoch(epoch_id)
     if e is None:
         raise HTTPException(status_code=404, detail="epoch not found")
@@ -72,7 +75,7 @@ def api_epoch(request: Request, epoch_id: int):
 @router.get("/api/epochs/{epoch_id}/metrics")
 def api_epoch_metrics(
     request: Request,
-    epoch_id: int,
+    epoch_id: int = _EPOCH_ID,
     metric_type: Optional[str] = None,
     device: Optional[str] = None,
     since: Optional[int] = Query(None, ge=0, le=2**63 - 1),  # SQLite integer
@@ -134,5 +137,5 @@ def api_epoch_metrics(
 
 
 @router.get("/api/epochs/{epoch_id}/devices")
-def api_epoch_devices(request: Request, epoch_id: int):
+def api_epoch_devices(request: Request, epoch_id: int = _EPOCH_ID):
     return _repo(request).distinct_devices(epoch_id)
