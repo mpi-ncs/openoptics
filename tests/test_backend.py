@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))  # helpers
 
 import networkx as nx
 
@@ -555,6 +556,18 @@ class TestTofinoDeployTrigger(unittest.TestCase):
                 self.backend.finish_routing()
         self.assertIn("OCS setup failed", logs.output[0])
         self.assertFalse(self.backend._tors_deployed)
+
+    def test_failed_ocs_deployment_is_reported_once_and_leaves_nothing_pending(self):
+        from concurrent.futures import Future
+        ocs = Future()
+        ocs.set_exception(RuntimeError("OCS setup failed"))
+        self.backend._ocs_future = ocs
+        self.backend.load_table("tor0", [_vlb_entry()])
+        with self.assertRaisesRegex(RuntimeError, "OCS setup failed"):
+            self.backend.finish_routing()
+        self.assertFalse(self.backend._tors_deployed)
+        self.assertEqual(dict(self.backend._pending_tor_entries), {})
+        self.assertIsNone(self.backend._ocs_future)
 
     def test_retry_after_a_failed_deployment_starts_clean(self):
         self.backend._deployer.deploy_tors.side_effect = RuntimeError("ToR setup failed")

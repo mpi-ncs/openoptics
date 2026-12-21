@@ -795,14 +795,17 @@ class TofinoBackend(BackendBase):
 
     def _wait_for_ocs(self) -> None:
         """Block until the async OCS deployment completes."""
-        if self._ocs_future is None:
+        # A failed deployment is reported once, not again on every later call.
+        future, self._ocs_future = self._ocs_future, None
+        if future is None:
             return
-        self._ocs_future.result()  # raises if OCS deploy failed
+        try:
+            future.result()  # raises if OCS deploy failed
+        finally:
+            if self._deploy_executor is not None:
+                self._deploy_executor.shutdown(wait=False)
+                self._deploy_executor = None
         self._ocs_deployed = True
-        self._ocs_future = None
-        if self._deploy_executor is not None:
-            self._deploy_executor.shutdown(wait=False)
-            self._deploy_executor = None
 
     def _gen_ocs_json(self, entries: list) -> dict:
         """Convert TableEntry objects to OCS JSON format.
@@ -889,23 +892,22 @@ class TofinoBackend(BackendBase):
 
         try:
             self._generate_and_deploy_tors()
+            self._wait_for_ocs()
+            self._tors_deployed = True
         except Exception:
-            # A retry starts from a clean slate, not from this attempt's entries.
-            self._pending_tor_entries.clear()
-            self._pending_ip_to_dst_node.clear()
-            self._pending_cal_port.clear()
             # The OCS deployment runs in the background: collect it, so that it
-            # is not left running and its own failure is not lost.
+            # is not left running and its own failure is not lost. (Nothing is
+            # left to collect if the OCS deployment is what failed.)
             try:
                 self._wait_for_ocs()
             except Exception as exc:
                 logger.error("The OCS deployment failed as well: %s", exc)
             raise
-        self._wait_for_ocs()
-        self._tors_deployed = True
-        self._pending_tor_entries.clear()
-        self._pending_ip_to_dst_node.clear()
-        self._pending_cal_port.clear()
+        finally:
+            # Also after a failure: a retry starts from a clean slate.
+            self._pending_tor_entries.clear()
+            self._pending_ip_to_dst_node.clear()
+            self._pending_cal_port.clear()
 
     def _generate_and_deploy_tors(self) -> None:
         """Write the ToR JSON files and runtime config, then deploy all ToRs."""
