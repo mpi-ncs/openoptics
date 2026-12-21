@@ -6,6 +6,8 @@ db.sqlite3
 graph_slices*.png
 behavioral-model/
 *.pcap
+*.pcapng
+nohup.out
 *core
 build
 dist/

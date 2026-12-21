@@ -29,6 +29,25 @@ jobs:
       - name: Run tests
         run: python3 -m unittest discover tests
 
+  # A clean checkout has no local files, so the script plants some in a copy and
+  # checks that neither the packages nor the Docker build context pick them up.
+  no-local-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install build
+
+      - name: Check that local files stay out of the wheel, sdist and Docker context
+        run: python3 .github/scripts/check_no_local_files.py
+
   mininet-tests:
     runs-on: ubuntu-latest
     container:
@@ -39,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run Mininet backend tests
-        run: python3 .github/scripts/unittest_no_skips.py tests.test_backend.TestMininetBackendLinkBandwidth tests.test_backend.TestMininetLoadTable
+        run: python3 .github/scripts/unittest_no_skips.py tests.test_backend.TestMininetBackendLinkBandwidth tests.test_backend.TestMininetLoadTable tests.test_backend.TestMininetHostsPerTor
 
   dashboard-tests:
     runs-on: ubuntu-24.04

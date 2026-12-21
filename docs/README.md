@@ -14,5 +14,5 @@ python3 -m http.server -d _build/html
 
 Then open <http://localhost:8000>.
 
-The published site is hosted at the URLs configured in `publish2dev.sh`
-and `publish2mpi.sh`.
+Publishing the site is done with maintainer-only scripts that are not part
+of the repository.

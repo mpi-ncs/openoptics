@@ -11,9 +11,15 @@ Unlike :class:`Collector`, this has no polling thread. The ns-3 backend
 passes :meth:`on_ocs_snapshot` / :meth:`on_tor_snapshot` to the
 ``SetSnapshotListener`` of the :class:`OpticalSwitch` and each
 :class:`TorSwitch`. Each snapshot invokes the Python callback
-synchronously on the main simulation thread (GIL already held), writes
-a handful of :class:`MetricSample` rows to the Repository, and pushes
+synchronously on the main simulation thread (GIL already held), buffers
+a handful of :class:`MetricSample` rows for the Repository, and pushes
 them over the broker to live WebSocket subscribers.
+
+Rows are written in batches: one SQLite transaction per snapshot costs about
+a millisecond, which is far more than the simulation step it records. The
+buffer is flushed when it reaches ``flush_rows`` samples, ``flush_interval_s``
+after its first sample (by a timer, so the tail of a run is stored even when
+no further snapshot arrives), and by :meth:`flush` / :meth:`close`.
 
 Registered with :class:`DashboardService` via ``register_event_source``
 (not ``register_collector``) so the service doesn't try to ``start``/
@@ -22,8 +28,9 @@ Registered with :class:`DashboardService` via ``register_event_source``
 from __future__ import annotations
 
 import logging
+import threading
 import time
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from ..broker import EventBroker
 from ..events import MetricSample
@@ -35,10 +42,15 @@ log = logging.getLogger(__name__)
 class Ns3MetricSink:
     """Receives ns-3 snapshot events; persists + broadcasts as MetricSamples."""
 
-    def __init__(self) -> None:
+    def __init__(self, flush_rows: int = 5000, flush_interval_s: float = 0.5) -> None:
         self._repo: Optional[Repository] = None
         self._broker: Optional[EventBroker] = None
         self._epoch_id: Optional[int] = None
+        self._flush_rows = flush_rows
+        self._flush_interval_s = flush_interval_s
+        self._buffer: List[MetricSample] = []
+        self._lock = threading.Lock()   # the timer flushes from its own thread
+        self._timer: Optional[threading.Timer] = None
 
     def bind(self, repo: Repository, broker: EventBroker, epoch_id: int) -> None:
         """Wire repo/broker/epoch_id. Called by DashboardService during
@@ -119,6 +131,28 @@ class Ns3MetricSink:
             ),
         )
 
+    def flush(self) -> None:
+        """Write the buffered samples to the repository."""
+        with self._lock:
+            samples, self._buffer = self._buffer, []
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if not samples:
+                return
+            # Inside the lock, so batches reach the database in order.
+            try:
+                self._repo.insert_samples(samples)
+            except Exception:
+                log.exception(
+                    "Ns3MetricSink: insert_samples failed; dropping %d samples",
+                    len(samples))
+
+    def close(self) -> None:
+        """Flush what is left. Called by ``DashboardService.stop()``."""
+        if self._repo is not None:
+            self.flush()
+
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
@@ -128,9 +162,9 @@ class Ns3MetricSink:
         sim_time_us: int,
         triples: Iterable[Tuple[str, str, float]],
     ) -> None:
-        # Dashboard UI plots X-axis by `timestep`; use sim time in ms so the
-        # axis matches the simulation's own clock.
-        timestep = int(sim_time_us // 1000)
+        # The dashboard plots the x-axis by `timestep`, in microseconds: the
+        # simulation's own clock, at the resolution of its snapshots.
+        timestep = int(sim_time_us)
         now = time.time()
         samples = [
             MetricSample(
@@ -143,10 +177,14 @@ class Ns3MetricSink:
             )
             for metric_type, device, value in triples
         ]
-        try:
-            self._repo.insert_samples(samples)
-        except Exception:
-            log.exception("Ns3MetricSink: insert_samples failed; dropping tick")
-            return
+        with self._lock:
+            self._buffer.extend(samples)
+            full = len(self._buffer) >= self._flush_rows
+            if not full and self._timer is None:
+                self._timer = threading.Timer(self._flush_interval_s, self.flush)
+                self._timer.daemon = True
+                self._timer.start()
+        if full:
+            self.flush()
         for s in samples:
             self._broker.publish_threadsafe(s)

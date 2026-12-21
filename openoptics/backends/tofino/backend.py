@@ -1047,6 +1047,13 @@ class TofinoBackend(BackendBase):
 
     # ── Schedule generation ─────────────────────────────────────────────
 
+    def set_nb_time_slices(self, nb_time_slices: int) -> None:
+        """Follow a topology with another number of time slices (config files
+        are written at deployment, so this is enough until then)."""
+        self._nb_time_slices = nb_time_slices
+        if self._deployer is not None:
+            self._deployer._nb_time_slices = nb_time_slices
+
     def gen_schedule(self, slice_to_topo) -> None:
         """Generate schedule.txt from the deployed topology.
 

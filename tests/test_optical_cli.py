@@ -137,6 +137,16 @@ class TestDoConnect(unittest.TestCase):
         self.cli.do_connect("1 0 1")   # ts=1 is invalid for TA
         self.mock_net.connect.assert_not_called()
 
+    def test_to_mode_leaves_calendar_queues_alone(self):
+        self.cli.do_connect("1 0 1")
+        self.mock_net.deploy_topo.assert_called_once()
+        self.mock_net.activate_calendar_queue.assert_not_called()
+
+    def test_ta_mode_activates_calendar_queues(self):
+        self.mock_net.arch_mode = "TA"
+        self.cli.do_connect("0 0 1")
+        self.mock_net.activate_calendar_queue.assert_called_once()
+
 
 class TestDoDisconnect(unittest.TestCase):
 
@@ -160,6 +170,16 @@ class TestDoDisconnect(unittest.TestCase):
     def test_wrong_arg_count_prints_error(self):
         self.cli.do_disconnect("1 2 3 4")
         self.mock_net.disconnect.assert_not_called()
+
+    def test_to_mode_leaves_calendar_queues_alone(self):
+        self.cli.do_disconnect("1 0 1")
+        self.mock_net.deploy_topo.assert_called_once()
+        self.mock_net.activate_calendar_queue.assert_not_called()
+
+    def test_ta_mode_activates_calendar_queues(self):
+        self.mock_net.arch_mode = "TA"
+        self.cli.do_disconnect("0 0 1")
+        self.mock_net.activate_calendar_queue.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

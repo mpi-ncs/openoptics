@@ -8,8 +8,11 @@
 # License text: Creative Commons NC BY SA 4.0
 # https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
+import copy
 import os
+import threading
 import time
+from numbers import Integral
 
 import networkx as nx
 import openoptics.utils as utils
@@ -57,7 +60,7 @@ class BaseNetwork:
 
         Args:
             name (str): Name of the network
-            backend (str): Backend of OpenOptics. "Mininet", "Testbed", or "ns3"
+            backend (str): Backend of OpenOptics. "Mininet", "Tofino", or "ns3"
             nb_node (int): Number of nodes in the network
             nb_link (int, optional): Number of links per node (defaults to 1)
             nb_host_per_tor (int, optional): Number of hosts per ToR (defaults to 1)
@@ -105,7 +108,12 @@ class BaseNetwork:
         else:
             self.guardband_us = 25_000  # default: 25 ms
 
+        if arch_mode not in ("TO", "TA"):
+            raise ValueError(f'Invalid arch_mode {arch_mode!r}. Use "TO" or "TA".')
         self.arch_mode = arch_mode
+        # Held for a whole topology change, so that the CLI and the
+        # traffic-aware update thread do not interleave theirs.
+        self.reconfig_lock = threading.RLock()
         self.calendar_queue_mode = 0 if arch_mode == "TO" else 1
 
         self.slice_to_topo = {}
@@ -290,7 +298,7 @@ class BaseNetwork:
 
         ocs_entries = utils.gen_ocs_commands(ocs_slice_port1_port2)
 
-        self._backend.load_table(
+        return self._backend.load_table(
             switch_name="ocs",
             entries=ocs_entries,
             print_flag=False,
@@ -347,61 +355,78 @@ class BaseNetwork:
             # left running would hold its port.
             self.stop_network()
 
-    def start_traffic_aware(
-        self, topo_func=None, routing_func=None, routing_mode=None, update_interval=1
-    ) -> bool:
+    def start_traffic_aware(self, topo_func=None, update_interval=1) -> None:
         """Deploy traffic aware architecture.
+
+        Starts the CLI and, in the background, asks ``topo_func`` for a new
+        topology every ``update_interval`` seconds. The routing is not
+        redeployed: traffic-aware routing does not depend on the topology.
 
         Args:
             topo_func: traffic aware topology function with traffic matrix as input
-            routing_func: routing function used by traffic aware architecture
-            routing_mode: Source or Per-hop
-            update_interval: interval in seconds to update topology and routing
+            update_interval: interval in seconds to update topology
 
-        Return:
-            Whether the traffic aware architecture is successfully deployed.
+        Raises:
+            RuntimeError: After the CLI exits, if a topology update failed.
         """
 
         if self.nb_link != 1:
             raise ValueError("Traffic aware architecture only supports one link.")
 
-        import threading
-
         stop_event = threading.Event()
-
-        self.start_monitor()
-
-        self.activate_calendar_queue()
+        errors = []
 
         def evolve():
             prev_circuits = []
-            while not stop_event.is_set():
-                metric = self.device_manager.get_device_metric()
-                traffic_matrix = utils.metric_to_matrix(metric)
-                if topo_func:
-                    circuits = topo_func(
-                        nb_node=self.nb_node,
-                        nb_link=self.nb_link,
-                        traffic_matrix=traffic_matrix,
-                        prev_circuits=prev_circuits,
-                    )
+            try:
+                while not stop_event.is_set():
+                    metric = self.device_manager.get_device_metric()
+                    traffic_matrix = utils.metric_to_matrix(metric)
+                    if topo_func:
+                        circuits = topo_func(
+                            nb_node=self.nb_node,
+                            nb_link=self.nb_link,
+                            traffic_matrix=traffic_matrix,
+                            prev_circuits=prev_circuits,
+                        )
 
-                    if prev_circuits != circuits:
-                        prev_circuits = circuits
-                        self.pause_calendar_queue()
+                        if prev_circuits != circuits:
+                            prev_circuits = circuits
+                            with self.reconfig_lock:
+                                paused = self.pause_calendar_queue()
+                                try:
+                                    if not paused:
+                                        # Do not move circuits under live traffic.
+                                        raise RuntimeError("Could not pause the calendar queues.")
+                                    if not self.deploy_topo(circuits, start_fresh=True):
+                                        raise RuntimeError("Topology deployment failed.")
+                                finally:
+                                    # Also after a refused update, which keeps
+                                    # the old topology: never leave them paused.
+                                    self.activate_calendar_queue()
 
-                        assert self.deploy_topo(circuits, start_fresh=True)
-                        self.activate_calendar_queue()
+                    stop_event.wait(timeout=update_interval)
+            except Exception as exc:
+                errors.append(exc)
+                print(f"Traffic-aware topology updates stopped: {exc!r}")
 
-                stop_event.wait(timeout=update_interval)
+        evolve_thread = None
+        try:
+            self.start_monitor()
+            self.activate_calendar_queue()
+            thread = threading.Thread(target=evolve)
+            thread.start()
+            evolve_thread = thread  # only a started thread can be joined
+            self.start_cli()
+        finally:
+            # Also on errors, as in start().
+            stop_event.set()
+            if evolve_thread is not None:
+                evolve_thread.join()
+            self.stop_network()
 
-        evolve_thread = threading.Thread(target=evolve)
-        evolve_thread.start()
-
-        self.start_cli()
-        stop_event.set()
-        evolve_thread.join()
-        self.stop_network()
+        if errors:
+            raise RuntimeError("Traffic-aware topology update failed.") from errors[0]
 
     ##########################
     #    Optical Topology    #
@@ -413,6 +438,9 @@ class BaseNetwork:
         """
         Connect two node ports at the given time slice by configuring OCS,
         if no optical connections haven't been built for both ports.
+
+        Parallel links are not supported: two nodes can have at most one
+        circuit between them in a time slice.
 
         Args:
             time_slice (int): The time slice to connect
@@ -436,6 +464,14 @@ class BaseNetwork:
                 f"Invalid node {node2}. Only nodes 0 to {self.nb_node - 1} are valid. Are you setting the correct nb_node when generating topology?"
             )
 
+        for port in (port1, port2):
+            if not isinstance(port, Integral) or not 0 <= port < self.nb_link:
+                raise ValueError(
+                    f"Invalid port {port}. Only ports 0 to {self.nb_link - 1} are valid with nb_link={self.nb_link}."
+                )
+        # Plain ints: a NumPy integer cannot be written to the backends' JSON.
+        port1, port2 = int(port1), int(port2)
+
         if time_slice not in self.slice_to_topo.keys():
             for added_time_slice in range(time_slice + 1):
                 if added_time_slice not in self.slice_to_topo.keys():
@@ -444,7 +480,17 @@ class BaseNetwork:
                         range(self.nb_node)
                     )
 
-        nodes = self.slice_to_topo[time_slice].nodes
+        topo = self.slice_to_topo[time_slice]
+        if topo.has_edge(node1, node2) or (
+            not unidirectional and topo.has_edge(node2, node1)
+        ):
+            print(
+                f"Time slice {time_slice} already connects node {node1} and node {node2}: "
+                "parallel links between the same pair of nodes are not supported."
+            )
+            return False
+
+        nodes = topo.nodes
         if ((port1 not in nodes[node1]) or (nodes[node1][port1] == False)) and (
             (port2 not in nodes[node2]) or (nodes[node2][port2] == False)
         ):
@@ -493,13 +539,15 @@ class BaseNetwork:
             )
             return False
 
-        if nodes[node1][port1] == False:
+        edge = self.slice_to_topo[time_slice].edges[node1, node2]
+
+        if edge["port1"] != port1:
             print(
                 f"Node {node1} Port {port1} is not the correct port connected to node {node2}."
             )
             return False
 
-        if nodes[node2][port2] == False:
+        if edge["port2"] != port2:
             print(
                 f"Node {node2} Port {port2} is not the correct port connected to node {node1}."
             )
@@ -510,7 +558,8 @@ class BaseNetwork:
 
         self.slice_to_topo[time_slice].remove_edge(node1, node2)
 
-        if unidirectional == False:
+        # A self-loop or a unidirectional circuit has no reverse edge.
+        if unidirectional == False and self.slice_to_topo[time_slice].has_edge(node2, node1):
             self.slice_to_topo[time_slice].remove_edge(node2, node1)
 
         return True
@@ -538,11 +587,50 @@ class BaseNetwork:
         nb_time_slices = len(kept.union(range(nb_time_slices_hint)))
         if nb_time_slices == 0:
             raise Exception("No time slices deployed.")
-        if self.nodes_created and nb_time_slices != self.nb_time_slices:
-            # The backend may refuse, so ask before changing anything.
-            self._backend.set_nb_time_slices(nb_time_slices)
-        self.nb_time_slices = nb_time_slices
 
+        # Nothing reaches the switches until the whole topology is accepted;
+        # a refused one leaves the network as it was.
+        previous = (copy.deepcopy(self.slice_to_topo), self.nb_time_slices)
+        told_backend = False
+        try:
+            if not self._apply_circuits(circuits, start_fresh, nb_time_slices_hint):
+                self.slice_to_topo, self.nb_time_slices = previous
+                print("Topology deployment failed.")
+                return False
+            if self.nodes_created and nb_time_slices != previous[1]:
+                # The backend may refuse.
+                self._backend.set_nb_time_slices(nb_time_slices)
+                told_backend = True
+            self.nb_time_slices = nb_time_slices
+
+            created = self.nodes_created
+            if not created:
+                self.create_nodes()
+                self.nodes_created = True
+
+            if hasattr(self._backend, 'gen_schedule'):
+                self._backend.gen_schedule(self.slice_to_topo)
+
+            print("Deploying optical topologies...")
+
+            self._backend.clear_table(
+                switch_name="ocs",
+                table="ocs_schedule",
+            )
+            if self.setup_ocs() is False:
+                raise RuntimeError("The OCS refused the schedule.")
+        except Exception:
+            self.slice_to_topo, self.nb_time_slices = previous
+            if told_backend:
+                self._backend.set_nb_time_slices(previous[1])
+            raise
+
+        if created:
+            self.dashboard.update_topology(self.slice_to_topo)
+        return True
+
+    def _apply_circuits(self, circuits, start_fresh, nb_time_slices_hint) -> bool:
+        """Build ``slice_to_topo`` from *circuits*. False if one is refused."""
         if start_fresh:
             self.slice_to_topo = {}
 
@@ -551,7 +639,6 @@ class BaseNetwork:
                 # Placeholder for an empty time slice (e.g. guardband with no circuits)
                 continue
             if not self.connect(time_slice, node1, node2, port1, port2):
-                print("Topology deployment failed.")
                 return False
 
         # Create empty DiGraphs for any time slices not yet populated
@@ -559,25 +646,6 @@ class BaseNetwork:
             if ts not in self.slice_to_topo:
                 self.slice_to_topo[ts] = nx.DiGraph()
                 self.slice_to_topo[ts].add_nodes_from(range(self.nb_node))
-
-        if self.nodes_created:
-            self.dashboard.update_topology(self.slice_to_topo)
-
-        if not self.nodes_created:
-            self.create_nodes()
-            self.nodes_created = True
-
-        print("Deploying optical topologies...")
-
-        self._backend.clear_table(
-            switch_name="ocs",
-            table="ocs_schedule",
-        )
-        self.setup_ocs()
-
-        if hasattr(self._backend, 'gen_schedule'):
-            self._backend.gen_schedule(self.slice_to_topo)
-
         return True
 
     def get_topo(self, time_slice=None) -> nx.Graph:
@@ -600,21 +668,27 @@ class BaseNetwork:
 
         return self.slice_to_topo[time_slice]
 
-    def pause_calendar_queue(self):
+    def pause_calendar_queue(self) -> bool:
         """Pause traffic before reconfigure topology. Used in TA architecture.
 
         Sets the active queue for each node to itself, as no pkts should be there,
         this effectively pauses the calendar queues during topology reconfiguration.
+
+        Returns:
+            bool: Whether every node took the change.
         """
+        paused = True
         for node1, node2, attr in nx.to_edgelist(self.slice_to_topo[0]):
             port1, port2 = attr["port1"], attr["port2"]
             assert port1 == 0 and port2 == 0, (
                 "Now control calendar queue only supports one link per node"
             )
 
-            self.device_manager.set_active_queue(f"tor{node1}", node1)
+            if self.device_manager.set_active_queue(f"tor{node1}", node1) is False:
+                paused = False
+        return paused
 
-    def activate_calendar_queue(self):
+    def activate_calendar_queue(self) -> bool:
         """Update active calendar queues based on the current topology, for traffic-aware.
 
         Each calendar queue buffers packets to a destination node.
@@ -626,12 +700,18 @@ class BaseNetwork:
             {len(self.slice_to_topo.keys())} time slices found."
         )
 
-        for node1, node2, attr in nx.to_edgelist(self.slice_to_topo[0]):
-            port1, port2 = attr["port1"], attr["port2"]
-            assert port1 == 0 and port2 == 0, (
-                "Now control calendar queue only supports one link per node"
-            )
-            self.device_manager.set_active_queue(f"tor{node1}", node2)
+        topo = self.slice_to_topo[0]
+        activated = True
+        for node in topo.nodes:
+            active = node  # without a circuit the node stays paused
+            for _, peer, attr in topo.out_edges(node, data=True):
+                assert attr["port1"] == 0 and attr["port2"] == 0, (
+                    "Now control calendar queue only supports one link per node"
+                )
+                active = peer
+            if self.device_manager.set_active_queue(f"tor{node}", active) is False:
+                activated = False
+        return activated
 
     ##########################
     #        Routing         #
@@ -676,7 +756,7 @@ class BaseNetwork:
         self,
         paths: List[Path],
         routing_mode="Per-hop",
-        arch_mode="TO",
+        arch_mode=None,
         start_fresh=False,
     ) -> bool:
         """
@@ -685,12 +765,16 @@ class BaseNetwork:
         Args:
             paths (List[Path]): A list of paths to be deployed to the network nodes
             routing_mode (str): The routing mode, either "Per-hop" or "Source"
-            arch_mode (str, optional): The architecture mode, either "TO" (Traffic-Oblivious) or "TA" (Traffic-Aware). Defaults to "TO".
+            arch_mode (str, optional): The architecture mode, either "TO" (Traffic-Oblivious) or "TA" (Traffic-Aware).
+                Defaults to the network's arch_mode.
             start_fresh (bool, optional): If True, clears existing routing table entries before deploying new ones. Defaults to False.
 
         Returns:
-            bool: True if routing deployment is successful
+            bool: True if every node accepted its entries. A node that refuses
+            them does not stop the deployment to the remaining nodes.
         """
+        if arch_mode is None:
+            arch_mode = self.arch_mode
 
         if routing_mode == "Source":
             cap = getattr(self._backend, "max_source_route_hops", None)
@@ -726,6 +810,8 @@ class BaseNetwork:
 
         entry_dict = utils.path2entries(paths, routing_mode, arch_mode=arch_mode)
 
+        success = True
         for src, entries in entry_dict.items():
-            self.add_time_flow_entry(src, entries, routing_mode=routing_mode)
-        return True
+            if not self.add_time_flow_entry(src, entries, routing_mode=routing_mode):
+                success = False
+        return success

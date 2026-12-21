@@ -8,8 +8,8 @@
 a previous OpenOptics run didn't shut cleanly and its Uvicorn is still bound
 to ``localhost:8001``. Options:
 
-- Kill the leftover process: ``pkill -f 'openoptics-dashboard'`` or
-  ``lsof -i :8001`` to find the PID.
+- Kill the leftover process: ``ss -ltnp 'sport = :8001'`` shows its PID
+  (then ``kill <PID>``), or ``fuser -k 8001/tcp`` kills it directly.
 - Pick a different port: ``export OPENOPTICS_DASHBOARD_PORT=8002`` before
   starting the example.
 

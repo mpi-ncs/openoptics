@@ -22,6 +22,4 @@ Helper Functions
     :toctree: generated/
 
     openoptics.OpticalRouting.find_direct_path
-    openoptics.OpticalRouting.find_n_hop_path_node_pair
-    openoptics.OpticalRouting.extend_paths_to_all_time_slice
     openoptics.OpticalRouting.find_send_port

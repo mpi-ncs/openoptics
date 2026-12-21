@@ -6,6 +6,8 @@ import { LiveClient } from "./websocket-client.js";
 
 const AGGREGATE_DEVICE = "network";
 const MAX_LIVE_POINTS = 60;
+// Samples asked of the history endpoint (it returns the most recent ones).
+const HISTORY_LIMIT = 20000;
 
 function qs(id) { return document.getElementById(id); }
 
@@ -61,7 +63,15 @@ async function main() {
   buildEpochNav(epochs, epoch.id);
   setTopoImage(epoch.topo_image_url);
 
-  const seriesByType = await fetchJSON(`/api/epochs/${epoch.id}/metrics`);
+  const res = await fetch(`/api/epochs/${epoch.id}/metrics?limit=${HISTORY_LIMIT}`);
+  if (!res.ok) throw new Error(`epoch metrics: ${res.status}`);
+  const seriesByType = await res.json();
+  if (res.headers.get("X-Samples-Truncated") === "true") {
+    const note = qs("history-note");
+    note.textContent =
+      "Older samples of this epoch are not shown: only the most recent ones are loaded.";
+    note.hidden = false;
+  }
 
   const charts = new ChartManager({
     container: qs("metrics-panel"),
@@ -75,7 +85,10 @@ async function main() {
   if (isLatestEpoch) {
     const live = new LiveClient(epoch.id);
     live.onMessage(msg => {
-      if (msg.kind === "metric") {
+      if (msg.kind === "metrics") {
+        // One collector tick.
+        charts.pushSamples(msg.samples, MAX_LIVE_POINTS);
+      } else if (msg.kind === "metric") {
         charts.pushSample(msg, MAX_LIVE_POINTS);
       } else if (msg.kind === "topology") {
         setTopoImage(msg.image_url);

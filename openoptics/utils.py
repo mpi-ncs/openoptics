@@ -39,9 +39,8 @@ def path2entries(
     entries = {}
     for path in paths:
         hops = []
-        if routing_mode == "Per-hop":
-            path.steps = [path.steps[0]]
-        for step in path.steps:
+        steps = path.steps[:1] if routing_mode == "Per-hop" else path.steps
+        for step in steps:
             if step.step_type == "port":
                 hops.append(
                     TimeFlowHop(
@@ -232,7 +231,12 @@ def tor_table_routing_source(entry: TimeFlowEntry, nb_time_slices=None) -> List[
                 action=action,
                 match_keys={"dst": entry.dst, "arrival_ts": arrival_ts},
                 action_params={"hops": [
-                    (hop.cur_node, arrival_ts, hop.send_port_or_node)
+                    (
+                        hop.cur_node,
+                        # A hop that forwards by node keeps ANY.
+                        ANY if hop.send_ts == ANY else arrival_ts,
+                        hop.send_port_or_node,
+                    )
                     for hop in entry.hops
                 ]},
             )
@@ -272,7 +276,8 @@ def tor_table_routing_per_hop(entry: TimeFlowEntry, nb_time_slices=None) -> List
 
     if entry.arrival_ts is None:
         # Wildcard arrival_ts: generate one entry per time slice.
-        # Both match key and send_ts action param use the same loop variable.
+        # Both match key and send_ts action param use the same loop variable,
+        # unless the hop forwards by node (send_ts is ANY).
         return [
             TableEntry(
                 table="per_hop_routing",
@@ -280,7 +285,7 @@ def tor_table_routing_per_hop(entry: TimeFlowEntry, nb_time_slices=None) -> List
                 match_keys={"dst": entry.dst, "arrival_ts": arrival_ts},
                 action_params={
                     "cur_node": hop.cur_node,
-                    "send_ts": arrival_ts,
+                    "send_ts": ANY if hop.send_ts == ANY else arrival_ts,
                     "send_port": hop.send_port_or_node,
                 },
             )
@@ -299,52 +304,6 @@ def tor_table_routing_per_hop(entry: TimeFlowEntry, nb_time_slices=None) -> List
                 },
             )
         ]
-
-
-def gen_tor_commands(tor_id, slices, port_to_ip, num_hosts, offset):
-    """
-    Old implementation of loading direct routing table entries.
-
-    Args:
-        tor_id: ID of the ToR switch
-        slices: List of time slices
-        port_to_ip: Mapping of ports to IP addresses
-        num_hosts: Number of hosts
-        offset: IP address offset
-
-    Returns:
-        str: CLI commands for ToR switch configuration
-    """
-    commands = ""
-    # slice_size = int(max_slices / len(slices))
-    # commands += f"table_set_default static_config set_static_config {len(slices)} {slice_size} 0 10000 {tor_id}\n"
-    # Non-optical network on port 2
-    commands += f"table_set_default time_flow_table to_calendar_q {len(slices)} 2\n"
-    # For each time slice, register which port is connected to which, and
-    # add an entry to the corresponding tor switch's forwarding table
-    for send_time_slice, tor_pairs in enumerate(slices):
-        connected_port = None
-        for tor_pair in tor_pairs:
-            if tor_id in tor_pair:
-                if tor_id == tor_pair[0]:
-                    connected_port = tor_pair[1]
-                else:
-                    connected_port = tor_pair[0]
-                break
-        if connected_port is None:
-            break
-        ips = port_to_ip[connected_port]
-        # Optical network on port 1
-        for ip in ips:
-            arrival_time_slice = 0  # tbf
-            commands += f"table_add time_flow_table to_calendar_q {ip} {arrival_time_slice} => {send_time_slice} 1\n"
-
-    for nodes in range(num_hosts):
-        for send_time_slice, _ in enumerate(slices):
-            commands += f"table_add ocs_schedule ocs_switch 10.0.0.{offset} => {send_time_slice} 0\n"
-        offset += 1
-
-    return commands
 
 
 # Traffic-aware related
