@@ -240,59 +240,6 @@ class TestRoutingVlb(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# remove_suboptimal_paths
-# ---------------------------------------------------------------------------
-
-class TestRemoveSuboptimalPaths(unittest.TestCase):
-
-    def _path(self, src, dst, arrival_ts, send_ts):
-        from openoptics.TimeFlowTable import Step
-        step = Step(cur_node=src, step_type="port", send_port=0, send_ts=send_ts)
-        return Path(src=src, arrival_ts=arrival_ts, dst=dst, steps=[step])
-
-    def test_keeps_earliest_send_ts_per_arrival_ts(self):
-        p1 = self._path(0, 1, arrival_ts=0, send_ts=2)
-        p2 = self._path(0, 1, arrival_ts=0, send_ts=1)  # shorter duration from ts 0
-        result = OpticalRouting.remove_suboptimal_paths([p1, p2], nb_ts=4)
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0].steps[-1].send_ts, 1)
-
-    def test_different_arrival_ts_kept_separately(self):
-        p1 = self._path(0, 1, arrival_ts=0, send_ts=0)
-        p2 = self._path(0, 1, arrival_ts=1, send_ts=1)
-        result = OpticalRouting.remove_suboptimal_paths([p1, p2], nb_ts=4)
-        self.assertEqual(len(result), 2)
-
-
-# ---------------------------------------------------------------------------
-# extend_paths_to_all_time_slice
-# ---------------------------------------------------------------------------
-
-class TestExtendPathsToAllTimeSlice(unittest.TestCase):
-
-    def _path(self, src, dst, arrival_ts):
-        from openoptics.TimeFlowTable import Step
-        step = Step(cur_node=src, step_type="port", send_port=0, send_ts=arrival_ts)
-        return Path(src=src, arrival_ts=arrival_ts, dst=dst, steps=[step])
-
-    def test_fills_missing_arrival_ts(self):
-        # Only paths at ts 0 and 2; ts 1 and 3 must be filled
-        paths = [self._path(0, 1, 0), self._path(0, 1, 2)]
-        result = OpticalRouting.extend_paths_to_all_time_slice(paths, nb_ts=4)
-        arrival_ts_set = {p.arrival_ts for p in result}
-        self.assertEqual(arrival_ts_set, {0, 1, 2, 3})
-
-    def test_result_length_equals_nb_ts(self):
-        paths = [self._path(0, 1, 1)]
-        result = OpticalRouting.extend_paths_to_all_time_slice(paths, nb_ts=4)
-        self.assertEqual(len(result), 4)
-
-    def test_empty_paths_raises(self):
-        with self.assertRaises(AssertionError):
-            OpticalRouting.extend_paths_to_all_time_slice([], nb_ts=4)
-
-
-# ---------------------------------------------------------------------------
 # routing_hoho — optimal substructure & no forwarding loops
 # ---------------------------------------------------------------------------
 

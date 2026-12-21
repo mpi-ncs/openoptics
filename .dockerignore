@@ -58,6 +58,8 @@ openoptics/backends/tofino/openoptics-tor/openoptics_tor
 **/*.sqlite3-*
 **/*.log
 **/*.pcap
+**/*.pcapng
+**/nohup.out
 **/graph_slices*.png
 openoptics/dashboard/media
 examples/*.csv

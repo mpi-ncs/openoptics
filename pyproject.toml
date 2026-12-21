@@ -145,21 +145,18 @@ packages = [
     "*.py",
     "*.md",
     "*.sh",
-    "*.toml",
 ]
 "openoptics._bundled_tutorials" = [
     "*.py",
     "*.md",
     "*.sh",
     "*.pdf",
-    "*.toml",
 ]
 "openoptics._bundled_tutorials.solutions" = [
     "*.py",
     "*.md",
     "*.sh",
     "*.pdf",
-    "*.toml",
 ]
 
 [tool.setuptools.exclude-package-data]
@@ -168,8 +165,31 @@ packages = [
     "*.pyc",
     "*.local.toml",
     "secrets.local.toml",
+    "openoptics-tofino.toml",  # filled-in config written by openoptics-gen-config
+    "**/openoptics-tofino.toml",
     "core",       # leftover Linux coredumps from debugging runs
+    "**/core",
+    "core.*",
+    "**/core.*",
     "*.core",
+    # Local leftovers that the catch-all globs of the P4/Tofino trees would ship.
+    "*.log",
+    "nohup.out",
+    "**/nohup.out",
+    "*.pcap",
+    "*.pcapng",
+    "*.pem",
+    "*.key",
+    "id_rsa*",
+    "**/id_rsa*",
+    "id_ed25519*",
+    "**/id_ed25519*",
+    ".env",
+    "**/.env",
+    ".env.*",
+    "**/.env.*",
+    "CLAUDE.md",
+    "**/CLAUDE.md",
 ]
 # BMv2 custom switch C++ source: compiled into /behavioral-model/targets/ during
 # the Docker image build and referenced at runtime by absolute path — never read
