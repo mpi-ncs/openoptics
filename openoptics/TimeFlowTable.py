@@ -190,8 +190,7 @@ class Step:
             action = f"to node {self.send_node}\n"
         else:
             raise ValueError(f"Invalid time flow step type {self.step_type}")
-    
-        action = f"at {self.send_ts} time slice via port {self.send_port} to next node {self.send_node}\n"
+
         return (
             f"Current node {self.cur_node if self.cur_node != ANY else '*'}, forwarded by {self.step_type}: "
             + action

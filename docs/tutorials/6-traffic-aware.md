@@ -51,7 +51,7 @@ argument must be `0`.)
 
 Manual reconfiguration works, but it would be much better if the network could adapt automatically.
 
-The following script demonstrates this using `OpticalTopo.bipartite_matching` to regenerate topologies from runtime traffic metrics, paired with `OpticalRouting.routing_direct_ta`. `net.start_traffic_aware(...)` reapplies the new topology and routing every `update_interval` seconds.
+The following script demonstrates this using `OpticalTopo.bipartite_matching` to regenerate topologies from runtime traffic metrics. `net.start_traffic_aware(...)` asks it for a new topology every `update_interval` seconds and applies it when it changes. The routing from `OpticalRouting.routing_direct_ta` is deployed once: it does not depend on the topology.
 
 Run the script with:
 ```bash

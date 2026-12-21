@@ -538,6 +538,59 @@ class TestTofinoStop(unittest.TestCase):
                 _tofino_backend(tmp, _tofino_config(tors), nb_node=2)
 
 
+class TestTofinoThroughBaseNetwork(unittest.TestCase):
+    """The whole path from BaseNetwork to the deployer, with the SSH part mocked."""
+
+    def setUp(self):
+        from concurrent.futures import Future
+        from openoptics import OpticalRouting, OpticalTopo
+        from openoptics.backends.tofino.backend import TofinoBackend
+        from openoptics.Toolbox import BaseNetwork
+        self.topo, self.routing = OpticalTopo, OpticalRouting
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        config = _tofino_config([_logical_tor(i, i) for i in range(4)])
+        self.deployer = MagicMock()
+        self.backend = TofinoBackend()
+        self.backend._load_config = lambda config_file: config
+        with patch("openoptics.Toolbox.create_backend", return_value=self.backend), \
+                patch("openoptics.backends.tofino.deploy.TofinoDeployer",
+                      return_value=self.deployer):
+            self.net = BaseNetwork(name="t", backend="Tofino", nb_node=4, nb_link=1,
+                                   time_slice_duration_us=50, use_webserver=False,
+                                   config_file="unused.toml", run_dir=self._tmp.name)
+
+    def deploy_topo(self, circuits):
+        with patch("openoptics.backends.tofino.deploy.TofinoDeployer",
+                   return_value=self.deployer):
+            return self.net.deploy_topo(circuits)
+
+    def test_refused_schedule_starts_no_deployment(self):
+        with self.assertRaisesRegex(ValueError, "guardband"):
+            self.deploy_topo(self.topo.opera(nb_node=4, nb_link=1, guardband=False))
+        self.deployer.deploy_ocs.assert_not_called()
+        self.assertIsNone(self.backend._ocs_future)
+        # ... and a corrected schedule with more slices can follow.
+        self.assertTrue(self.deploy_topo(self.topo.opera(nb_node=4, nb_link=1, guardband=True)))
+        self.backend._wait_for_ocs()
+        self.deployer.deploy_ocs.assert_called_once()
+        with open(os.path.join(self._tmp.name, "emulated-ocs", "schedule.txt")) as f:
+            self.assertEqual(len(f.read().splitlines()), self.net.nb_time_slices)
+
+    def test_second_routing_and_second_topology_report_failure(self):
+        circuits = self.topo.opera(nb_node=4, nb_link=1, guardband=True)
+        self.assertTrue(self.deploy_topo(circuits))
+        paths = self.routing.routing_direct(self.net.get_topo())
+        self.assertTrue(self.net.deploy_routing(paths, routing_mode="Per-hop"))
+        self.deployer.deploy_tors.assert_called_once()
+        with self.assertLogs("openoptics.backends.tofino.backend", "WARNING"):
+            self.assertFalse(self.net.deploy_routing(paths, routing_mode="Per-hop"))
+            with self.assertRaisesRegex(RuntimeError, "OCS refused"):
+                self.net.deploy_topo(circuits, start_fresh=True)
+        self.deployer.deploy_tors.assert_called_once()
+        self.deployer.deploy_ocs.assert_called_once()
+
+
 class TestTofinoDeployTrigger(unittest.TestCase):
 
     def setUp(self):
@@ -681,6 +734,29 @@ class TestTofinoSetupScript(unittest.TestCase):
     def test_ssh_failure_raises(self):
         with self.assertRaisesRegex(RuntimeError, "could not be run"):
             self.run_setup(error=OSError("channel closed"))
+
+
+
+@unittest.skipUnless(HAS_MININET, "Mininet not installed")
+class TestMininetHostsPerTor(unittest.TestCase):
+
+    def test_more_than_one_host_per_tor_is_refused(self):
+        from openoptics.backends.mininet.backend import MininetBackend
+
+        with patch("openoptics.backends.mininet.backend.Topo") as topo, \
+             patch("os.system") as system:
+            with self.assertRaisesRegex(NotImplementedError, "nb_host_per_tor=2"):
+                MininetBackend().setup(
+                    nb_node=2,
+                    nb_host_per_tor=2,
+                    nb_link=1,
+                    nb_time_slices=1,
+                    time_slice_duration_us=128_000,
+                    guardband_us=25_000,
+                    calendar_queue_mode=0,
+                )
+        topo.assert_not_called()
+        system.assert_not_called()
 
 
 if __name__ == "__main__":

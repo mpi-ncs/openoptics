@@ -352,7 +352,7 @@ class TofinoBackend(BackendBase):
     ) -> bool:
         """Generate JSON entries and deploy the switch if needed."""
         if switch_name == "ocs":
-            self._deploy_ocs_with_entries(entries)
+            return self._deploy_ocs_with_entries(entries)
         elif switch_name.startswith("tor"):
             # Slices have 16 bits. ToRs travel as 0x10 + id in 8 bits, where 0xff
             # is taken.
@@ -762,20 +762,24 @@ class TofinoBackend(BackendBase):
 
     # ── OCS deployment ────────────────────────────────────────────────────
 
-    def _deploy_ocs_with_entries(self, entries: list) -> None:
+    def _deploy_ocs_with_entries(self, entries: list) -> bool:
         """Generate OCS JSON, write config, and start OCS deployment async.
 
         The actual SSH deployment runs in a background thread so that
         ToR entry generation and deployment can proceed in parallel.
         Call ``_wait_for_ocs()`` to block until OCS is ready.
         """
-        if self._ocs_deployed:
-            logger.info("OCS already deployed, skipping.")
-            return
         if self._deployer is None or self._skip_deploy:
             logger.info("OCS deployment skipped (no config or skip_deploy).")
             self._ocs_deployed = True
-            return
+            return True
+        if self._ocs_deployed or self._ocs_future is not None:
+            # The schedule is loaded once, when the switch is set up.
+            logger.warning(
+                "The OCS is already deployed; the new schedule is not loaded. "
+                "Stop the network and deploy again to change the topology."
+            )
+            return False
 
         # Generate JSON from TableEntry objects
         ocs_json = self._gen_ocs_json(entries)
@@ -800,6 +804,7 @@ class TofinoBackend(BackendBase):
             remote_workdir=self._remote_workdir,
         )
         logger.info("OCS deployment started asynchronously.")
+        return True
 
     def _wait_for_ocs(self) -> None:
         """Block until the async OCS deployment completes."""
@@ -1138,6 +1143,13 @@ class TofinoBackend(BackendBase):
         return entries
 
     # ── Schedule generation ─────────────────────────────────────────────
+
+    def set_nb_time_slices(self, nb_time_slices: int) -> None:
+        """Follow a topology with another number of time slices (config files
+        are written at deployment, so this is enough until then)."""
+        self._nb_time_slices = nb_time_slices
+        if self._deployer is not None:
+            self._deployer._nb_time_slices = nb_time_slices
 
     def gen_schedule(self, slice_to_topo) -> None:
         """Generate schedule.txt from the deployed topology.
