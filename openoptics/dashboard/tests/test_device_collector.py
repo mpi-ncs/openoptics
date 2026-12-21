@@ -2,6 +2,7 @@
 # License: Creative Commons NC BY SA 4.0
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 
 from openoptics.dashboard.broker import EventBroker
 from openoptics.dashboard.collectors.device_metrics import DeviceMetricCollector
-from openoptics.dashboard.events import MetricSample
+from openoptics.dashboard.events import MetricBatch, MetricSample
 from openoptics.dashboard.storage.repository import Repository
 
 
@@ -182,22 +183,33 @@ class TestDeviceMetricCollector(unittest.TestCase):
     def test_polling_thread_saves_every_tick(self):
         self.dm.metric_payload["tor1"]["drop_ctr"] = 7
         stored = lambda: self.repo.query_samples(self.epoch.id)
-        self._run_collector(lambda: any(s.timestep == 2 for s in stored()))
-        for tick in (0, 1, 2):
+        ticks = lambda: sorted({s.timestep for s in stored()})
+        self._run_collector(lambda: len(ticks()) >= 3)
+        changing = [
+            ("drop_count", "network", "tor1", -1, 7),
+            ("queue_depth", "network", "tor0", -1, 4),
+            ("queue_depth", "network", "tor1", -1, 4),
+            ("queue_depth", "tor0", "", 0, 3),
+            ("queue_depth", "tor0", "", 1, 1),
+            ("queue_depth", "tor1", "", 0, 3),
+            ("queue_depth", "tor1", "", 1, 1),
+        ]
+        idle = ("drop_count", "network", "tor0", -1, 0)
+        for nth, tick in enumerate(ticks()[:3]):
             rows = sorted(
                 (s.metric_type, s.device, s.labels.get("switch", ""),
                  s.labels.get("queue", -1), s.value)
                 for s in stored() if s.timestep == tick)
-            self.assertEqual(rows, [
-                ("drop_count", "network", "tor0", -1, 0),
-                ("drop_count", "network", "tor1", -1, 7),
-                ("queue_depth", "network", "tor0", -1, 4),
-                ("queue_depth", "network", "tor1", -1, 4),
-                ("queue_depth", "tor0", "", 0, 3),
-                ("queue_depth", "tor0", "", 1, 1),
-                ("queue_depth", "tor1", "", 0, 3),
-                ("queue_depth", "tor1", "", 1, 1),
-            ])
+            # The idle counter is stored once, not on every tick.
+            self.assertEqual(rows, sorted(changing + [idle] * (nth == 0)))
+
+    def test_timestep_is_microseconds_since_the_epoch_began(self):
+        before = (time.time() - self.epoch.created_at) * 1e6
+        self._run_collector(lambda: self.repo.query_samples(self.epoch.id))
+        after = (time.time() - self.epoch.created_at) * 1e6
+        for s in self.repo.query_samples(self.epoch.id):
+            self.assertGreaterEqual(s.timestep, int(before))
+            self.assertLessEqual(s.timestep, after)
 
     def test_polling_thread_survives_a_failed_poll_and_a_failed_save(self):
         calls = {"poll": 0, "save": 0}
@@ -209,19 +221,63 @@ class TestDeviceMetricCollector(unittest.TestCase):
                 raise OSError("switch went away")
             return real_poll()
 
-        def save(samples):
+        def save(samples, **kw):
             calls["save"] += 1
             if calls["save"] == 1:
                 raise sqlite3.OperationalError("disk full")
-            real_save(samples)
+            real_save(samples, **kw)
 
         self.dm.get_device_metric, self.repo.insert_samples = poll, save
-        ticks = lambda: {s.timestep for s in self.repo.query_samples(self.epoch.id)}
+        stored = lambda: self.repo.query_samples(self.epoch.id)
         with self.assertLogs("openoptics.dashboard.collectors.base", "ERROR") as logs:
-            self._run_collector(lambda: 2 in ticks())
-        self.assertNotIn(0, ticks())
-        self.assertNotIn(1, ticks())
+            self._run_collector(lambda: len(stored()) > 0)
+        self.assertGreaterEqual(calls["poll"], 3)   # failed, save failed, saved
+        self.assertGreaterEqual(calls["save"], 2)
         self.assertEqual(len(logs.records), 2)
+
+    def test_a_tick_reaches_live_subscribers_as_one_message(self):
+        """A tick of a large network is more samples than a subscriber queue
+        holds; as one message none of them is dropped."""
+        names = [f"tor{i}" for i in range(16)]
+        self.dm = FakeDeviceManager(switch_names=names)
+        for n in names:
+            self.dm.metric_payload[n]["pq_depth"] = {
+                (0, q): q for q in range(48)}
+        published = []
+        self.broker = SimpleNamespace(publish_threadsafe=published.append)
+        self._run_collector(lambda: len(published) >= 2)
+        for batch in published:
+            self.assertIsInstance(batch, MetricBatch)
+            self.assertEqual(batch.epoch_id, self.epoch.id)
+            self.assertEqual(len(batch.samples), 16 * (48 + 2))
+        self.assertLess(len(published), EventBroker()._queue_size)
+
+    def test_a_poll_that_outlives_stop_is_dropped(self):
+        """A collector stuck in a poll when the dashboard stops must not write
+        to the repository afterwards."""
+        entered, release = threading.Event(), threading.Event()
+        real_poll = self.dm.get_device_metric
+
+        def poll():
+            entered.set()
+            release.wait(5)
+            return real_poll()
+
+        self.dm.get_device_metric = poll
+        published = []
+        self.broker = SimpleNamespace(publish_threadsafe=published.append)
+        c = DeviceMetricCollector(self.dm, nb_port=1, nb_queue=2, interval_s=0.01)
+        c.bind(self.repo, self.broker, self.epoch.id)
+        c.settle_s = 0
+        c.start()
+        thread = c._thread
+        self.assertTrue(entered.wait(5))
+        self.assertFalse(c.stop(timeout=0.05))      # still inside the poll
+        release.set()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.repo.query_samples(self.epoch.id), [])
+        self.assertEqual(published, [])
 
 
 if __name__ == "__main__":
