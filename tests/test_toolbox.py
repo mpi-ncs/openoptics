@@ -430,6 +430,19 @@ class TestVlbNeedsSourceRouting(unittest.TestCase):
     def test_source_is_accepted(self):
         self.assertTrue(self.net.deploy_routing(self.paths, routing_mode="Source"))
 
+    def test_an_iterator_of_paths_deploys_like_a_list(self):
+        # The real backends cap source routes, and that check reads the paths too.
+        self.backend.max_source_route_hops = 3
+        for mode, paths in (("Source", self.paths),
+                            ("Per-hop", OpticalRouting.routing_direct(self.net.get_topo()))):
+            self.backend.loaded.clear()
+            self.assertTrue(self.net.deploy_routing(paths, routing_mode=mode))
+            from_list = list(self.backend.loaded)
+            self.assertTrue(from_list)
+            self.backend.loaded.clear()
+            self.assertTrue(self.net.deploy_routing(iter(paths), routing_mode=mode))
+            self.assertEqual(self.backend.loaded, from_list)
+
     def test_per_hop_without_a_random_hop_is_accepted(self):
         paths = OpticalRouting.routing_direct(self.net.get_topo())
         self.assertTrue(self.net.deploy_routing(paths, routing_mode="Per-hop"))

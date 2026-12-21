@@ -692,6 +692,7 @@ class BaseNetwork:
             bool: True if routing deployment is successful
         """
 
+        paths = list(paths)  # read more than once below
         if routing_mode == "Source":
             cap = getattr(self._backend, "max_source_route_hops", None)
             if cap is not None:
@@ -710,7 +711,6 @@ class BaseNetwork:
                         f"`routing_mode=\"Per-hop\"`."
                     )
 
-        paths = list(paths)  # read twice below
         if routing_mode == "Per-hop" and any(
             step.step_type == "port" and step.send_port == ANY and step.send_ts == ANY
             for path in paths for step in path.steps
