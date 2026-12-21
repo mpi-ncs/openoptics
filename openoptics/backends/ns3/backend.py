@@ -237,6 +237,7 @@ class Ns3Backend(BackendBase):
         self._next_traffic_port: int = _FIRST_TRAFFIC_PORT
         # (dst, port, protocol) of every listening app; a second bind aborts ns-3.
         self._bound_ports: set = set()
+        self._taken_port_numbers: set = set()  # of _bound_ports, on any host
         # (src_ip, dst_ip, dst_port, protocol) -> (bytes asked for, has it all
         # arrived?) for flows of a fixed size. See _parse_flow_monitor_xml.
         self._flow_requests: Dict[Tuple[str, str, int, str], tuple] = {}
@@ -861,11 +862,11 @@ class Ns3Backend(BackendBase):
         """
         return TcpTrafficGenerator(self, **defaults)
 
-    def _allocate_traffic_port(self) -> int:
+    def _allocate_traffic_port(self, avoid=()) -> int:
+        """Next free automatic port. ``avoid``: ports that flows still to be
+        installed ask for by number."""
         port = self._next_traffic_port
-        # Skip ports that a flow asked for by number.
-        taken = {bound for _, bound, _ in self._bound_ports}
-        while port in taken:
+        while port in self._taken_port_numbers or port in avoid:
             port += 1
         if port > _LAST_PORT:
             raise RuntimeError(
@@ -886,6 +887,7 @@ class Ns3Backend(BackendBase):
                 f"another flow; give each flow to a host its own port"
             )
         self._bound_ports.add(key)
+        self._taken_port_numbers.add(int(port))
 
     def _expect_flow(self, src: int, dst: int, port: int, protocol: str,
                      size_bytes: int, all_arrived) -> None:

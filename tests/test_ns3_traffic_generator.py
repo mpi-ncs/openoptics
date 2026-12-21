@@ -18,7 +18,9 @@ class RecordingBackend:
         self._next_traffic_port = 9000
         self.calls = []
 
-    def _allocate_traffic_port(self):
+    def _allocate_traffic_port(self, avoid=()):
+        while self._next_traffic_port in avoid:
+            self._next_traffic_port += 1
         port = self._next_traffic_port
         self._next_traffic_port += 1
         return port
@@ -526,6 +528,9 @@ class TrafficGeneratorNs3EndToEndTests(unittest.TestCase):
         net.udp_traffic().flow(0, 1, port=first).install()
         net.udp_traffic().flow(2, 1).install()    # used to be handed `first` too
         self.assertEqual(net._backend._next_traffic_port, first + 2)
+        # Also when the numbered flow comes later in the same builder.
+        net.udp_traffic().flow(0, 2).flow(3, 2, port=first + 2).install()
+        self.assertEqual(net._backend._next_traffic_port, first + 4)
         net.stop_network()
 
     def test_running_out_of_ports_is_an_error(self):

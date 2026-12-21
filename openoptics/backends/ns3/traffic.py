@@ -366,9 +366,13 @@ class _TrafficBuilderBase:
         )
 
     def _allocate_port(self) -> int:
+        # Not a port that a later flow of this builder asks for by number.
+        explicit = {spec.port for spec in self._flows if spec.port is not None}
         allocator = getattr(self._backend, "_allocate_traffic_port", None)
         if allocator is not None:
-            return int(allocator())
+            return int(allocator(avoid=explicit))
+        while self._next_port in explicit:
+            self._next_port += 1
         port = self._next_port
         self._next_port += 1
         return port
