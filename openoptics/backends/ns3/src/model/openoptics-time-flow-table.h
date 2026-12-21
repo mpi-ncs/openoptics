@@ -57,7 +57,11 @@ class TimeFlowTable
     // Could this (port, slot) send a packet of this size in one opening?
     using RoomFn = std::function<bool(uint32_t port, uint32_t slot, uint32_t bytes)>;
 
-    void SetTorId(uint32_t id) { m_torId = id; }
+    void SetTorId(uint32_t id)
+    {
+        m_torId = id;
+        m_rng = nullptr; // its stream follows the id
+    }
     void SetNumSlots(uint32_t n) { m_numSlots = n > 0 ? n : 1; }
     void SetNumUplinks(uint32_t n) { m_numUplinks = n; }
     void SetVerifyCurNode(bool on) { m_verifyCurNode = on; }
@@ -103,7 +107,7 @@ class TimeFlowTable
     uint32_t m_numUplinks = 0;
     bool m_verifyCurNode = false;
     RoomFn m_hasRoom;
-    Ptr<UniformRandomVariable> m_rng; // created on first use
+    Ptr<UniformRandomVariable> m_rng; // created on first use, stream = ToR id
 };
 
 } // namespace openoptics

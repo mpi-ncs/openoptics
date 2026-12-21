@@ -444,20 +444,35 @@ class RoutingTests(RigTest):
         self.assertEqual(len(rig.out[0]), 2)
         self.assertEqual(rig.drops(), {"WRONG_NODE": 1})
 
-    def test_random_hop_only_picks_uplinks_with_a_circuit(self):
-        rig = Rig(uplinks=3, slice_us=1_000)
-        # In slice 0 uplinks 0 and 2 are lit; uplink 1 only in slice 1.
+    def test_source_routed_packet_stops_at_its_destination(self):
+        """A random first hop can land on the destination with hops left."""
+        rig = Rig(tor_id=0)
+        rig.tor.AddArriveAtDst(0, 0)
+        rig.feed_raw(1, self.sr_packet(0, [(ANY, ANY, ANY), (ANY, ANY, 0)], idx=1))
+        rig.run_until(50_000)
+        self.assertEqual(rig.drops(), {})
+        self.assertEqual(len(rig.host), 1)
+
+    def test_random_hop_picks_among_all_uplinks_lit_or_not(self):
+        """Uplink 1 is dark in slice 0, yet gets its share; those packets wait
+        for its circuit. The rig's feeder uplink never has one."""
+        rig = Rig(uplinks=3, slice_us=1_000, slices=2)
         rig.tor.AddCalPortSliceToNode(4, 0, 0, 0)
         rig.tor.AddCalPortSliceToNode(5, 0, 2, 0)
         rig.tor.AddCalPortSliceToNode(6, 0, 1, 1)
         rig.tor.AddCalPortSliceToNode(6, 1, 1, 1)
-        for i in range(100):
+        for i in range(400):
             rig.feed_raw(1 + i, self.sr_packet(1, [(ANY, ANY, ANY)]))
         rig.run_until(999_000)
+        self.assertEqual(len(rig.out[1]), 0)
+        rig.run_until(1_999_000)
         counts = [len(p) for p in rig.out]
-        self.assertEqual(counts[1], 0)
-        self.assertEqual(sum(counts), 100)
-        self.assertGreater(min(counts[0], counts[2]), 20)
+        no_route = rig.drops().get("NO_ROUTE", 0)
+        self.assertEqual(rig.drops(), {"NO_ROUTE": no_route})
+        self.assertEqual(sum(counts) + no_route, 400)
+        self.assertGreater(min(*counts, no_route), 60)
+        self.assertLess(max(s.ns for s in rig.out[0] + rig.out[2]), 1_000_000)
+        self.assertGreater(min(s.ns for s in rig.out[1]), 1_000_000)
 
     def test_random_hop_follows_changes_to_the_circuits(self):
         rig = Rig(uplinks=3, slice_us=1_000)
@@ -476,7 +491,23 @@ class RoutingTests(RigTest):
         self.assertEqual(uplinks_used(300_000), [0, 2])
         rig.tor.ClearCalPortSliceToNode()
         self.assertEqual(uplinks_used(600_000), [])
-        self.assertEqual(rig.drops(), {"NO_ROUTE": 50})
+        sent = sum(len(p) for p in rig.out)
+        self.assertEqual(rig.drops(), {"NO_ROUTE": 150 - sent})
+
+    def test_random_hop_draws_the_same_uplinks_in_every_run(self):
+        def run(tor_id):
+            rig = Rig(uplinks=3, slice_us=1_000, slices=1, tor_id=tor_id)
+            for port in range(3):
+                rig.tor.AddCalPortSliceToNode(4 + port, 0, port, 0)
+            for i in range(60):
+                rig.feed_raw(1 + i, self.sr_packet(1, [(ANY, ANY, ANY)]))
+            rig.run_until(900_000)
+            order = sorted((s.ns, port) for port, seen in enumerate(rig.out) for s in seen)
+            destroy()
+            return [port for _, port in order]
+
+        self.assertEqual(run(0), run(0))
+        self.assertNotEqual(run(0), run(1))
 
     # -- admission control --
 

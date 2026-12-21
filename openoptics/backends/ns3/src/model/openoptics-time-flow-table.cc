@@ -138,9 +138,14 @@ TimeFlowTable::FromUplink(Ptr<const Packet> tunnelled, uint32_t slot)
 
     OpenOpticsSourceRouteHeader sr;
     packet->RemoveHeader(sr);
+    // A random hop can land on the destination with hops left over.
+    if (arriveAtDst.count(dst))
+    {
+        return ToHost(packet);
+    }
     if (sr.GetCurrentIdx() >= sr.GetHopCount())
     {
-        return arriveAtDst.count(dst) ? ToHost(packet) : Drop(DropReason::NOT_LOCAL);
+        return Drop(DropReason::NOT_LOCAL);
     }
     Decision d = ResolveHop(sr.GetHopAt(sr.GetCurrentIdx()), slot);
     if (d.action != Decision::TO_UPLINK)
@@ -200,7 +205,9 @@ TimeFlowTable::PerHop(Ptr<Packet> ip_packet, uint32_t dst, uint32_t slot)
 // Three kinds of hop:
 //   (slot, port)         send there
 //   (wildcard, node)     next direct circuit to that node
-//   (wildcard, wildcard) a random uplink (VLB)
+//   (wildcard, wildcard) an uplink drawn uniformly from all of them, with or
+//                        without a circuit now (VLB, as on Tofino); the packet
+//                        waits for that uplink's next circuit
 TimeFlowTable::Decision
 TimeFlowTable::ResolveHop(const Hop& hop, uint32_t slot)
 {
@@ -213,29 +220,40 @@ TimeFlowTable::ResolveHop(const Hop& hop, uint32_t slot)
         return hop.send_port_or_node == kWildcard ? Drop(DropReason::BAD_ROUTE)
                                                   : ToUplink(hop.send_port_or_node, hop.send_ts);
     }
-    for (uint32_t wait = 0; wait < m_numSlots; ++wait)
+    if (hop.send_port_or_node != kWildcard)
     {
-        const uint32_t s = (slot + wait) % m_numSlots;
-        if (hop.send_port_or_node != kWildcard)
+        for (uint32_t wait = 0; wait < m_numSlots; ++wait)
         {
-            auto it = m_directToNode.find(Key(hop.send_port_or_node, s));
+            auto it = m_directToNode.find(Key(hop.send_port_or_node, (slot + wait) % m_numSlots));
             if (it != m_directToNode.end())
             {
                 return ToUplink(it->second.port, it->second.slot);
             }
-            continue;
         }
+        return Drop(DropReason::NO_ROUTE);
+    }
+    if (m_numUplinks == 0)
+    {
+        return Drop(DropReason::NO_ROUTE);
+    }
+    if (!m_rng)
+    {
+        // A fixed stream per ToR: a seed gives the same run however many
+        // networks the process built before.
+        m_rng = CreateObject<UniformRandomVariable>();
+        m_rng->SetStream(m_torId);
+    }
+    const uint32_t port = m_rng->GetInteger(0, m_numUplinks - 1);
+    for (uint32_t wait = 0; wait < m_numSlots; ++wait)
+    {
+        const uint32_t s = (slot + wait) % m_numSlots;
         const std::vector<uint32_t>& lit = LitUplinks(s);
-        if (!lit.empty())
+        if (std::binary_search(lit.begin(), lit.end(), port))
         {
-            if (!m_rng)
-            {
-                m_rng = CreateObject<UniformRandomVariable>();
-            }
-            return ToUplink(lit[m_rng->GetInteger(0, lit.size() - 1)], s);
+            return ToUplink(port, s);
         }
     }
-    return Drop(DropReason::NO_ROUTE);
+    return Drop(DropReason::NO_ROUTE); // this uplink never has a circuit
 }
 
 const std::vector<uint32_t>&
@@ -253,7 +271,6 @@ TimeFlowTable::LitUplinks(uint32_t slot)
                 lit[s].insert(r.port);
             }
         }
-        // Sorted, so a seed always gives the same run.
         for (const auto& ports : lit)
         {
             m_lit.emplace_back(ports.begin(), ports.end());

@@ -432,8 +432,8 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
     def test_vlb_random_sentinel_dispatches(self):
         """routing_vlb(random=True) emits a random-port first hop:
         (ANY, ANY, ANY). The ingress
-        ToR picks an uplink via UniformRandomVariable and sends in the
-        current slice."""
+        ToR picks an uplink via UniformRandomVariable and sends in that
+        uplink's next circuit."""
         from openoptics import OpticalRouting, OpticalTopo
 
         def _topo(net):
@@ -457,6 +457,78 @@ class SourceRoutingEndToEndTests(unittest.TestCase):
             self.assertEqual(
                 backend._tor_switches[tor_id].GetDropCount(), 0,
                 f"tor{tor_id} had drops under VLB random=True")
+
+    def _vlb_all_to_all(self, circuits, *, nb_node, nb_link=1, **kw):
+        """Random VLB, all-to-all UDP. Returns (backend, flows)."""
+        from openoptics import OpticalRouting, Toolbox
+        from openoptics.backends.ns3.backend import Ns3Backend
+
+        backend = Ns3Backend()
+        with patch("openoptics.Toolbox.create_backend", return_value=backend):
+            net = Toolbox.BaseNetwork(
+                name="vlb", backend="ns3", nb_node=nb_node, nb_link=nb_link,
+                time_slice_duration_us=1_000, guardband_ms=0,
+                use_webserver=False, simulation_stop_s=0.2, **kw,
+            )
+            net.deploy_topo(circuits)
+            net.deploy_routing(
+                OpticalRouting.routing_vlb(
+                    net.get_topo(), net.tor_ocs_ports, random=True),
+                routing_mode="Source",
+            )
+            flows = net.udp_traffic().all_to_all(
+                start_s=0.01, num_packets=20, interval_s=0.0013,
+                packet_size_bytes=200,
+            ).install()
+            net.start()
+        return backend, flows
+
+    def test_vlb_random_delivers_when_the_first_hop_is_the_destination(self):
+        """With an odd round-robin the random first hop often lands on the
+        destination itself, which used to drop the packet (NO_ROUTE)."""
+        from openoptics import OpticalTopo
+
+        backend, flows = self._vlb_all_to_all(
+            OpticalTopo.round_robin(nb_node=5), nb_node=5)
+        self.assertEqual(backend.get_drop_reasons(), {})
+        self.assertEqual(len(flows), 20)
+        for flow in flows:
+            self.assertEqual(flow.stats().rx_packets, 20)
+
+    def test_vlb_random_is_repeatable_and_follows_the_seed(self):
+        from openoptics import OpticalTopo
+        from ns import ns
+
+        def run(**kw):
+            backend, flows = self._vlb_all_to_all(
+                OpticalTopo.opera(nb_node=8, nb_link=2), nb_node=8, nb_link=2, **kw)
+            forwarded = [int(backend._tor_switches[t].GetForwardedCount())
+                         for t in range(8)]
+            delays = [f.stats().delay_avg_s for f in flows]
+            ns.Simulator.Destroy()
+            return forwarded, delays
+
+        self.addCleanup(ns.RngSeedManager.SetRun, 1)
+        self.addCleanup(ns.RngSeedManager.SetSeed, 1)
+        first = run()
+        self.assertEqual(run(), first)
+        self.assertEqual(run(seed=1, rng_run=1), first)
+        other_seed = run(seed=7)
+        self.assertNotEqual(other_seed, first)
+        self.assertEqual(run(seed=7), other_seed)
+        self.assertNotEqual(run(rng_run=2), first)
+        self.assertEqual(run(), first)
+
+    def test_bad_seeds_are_rejected(self):
+        from openoptics import OpticalTopo
+
+        for name, bad in (("seed", 0), ("seed", -1), ("seed", 1.5),
+                          ("rng_run", -1), ("rng_run", "2")):
+            with self.subTest(name=name, bad=bad):
+                with self.assertRaisesRegex(ValueError, name):
+                    self._vlb_all_to_all(
+                        OpticalTopo.round_robin(nb_node=4), nb_node=4,
+                        **{name: bad})
 
 
 if __name__ == "__main__":

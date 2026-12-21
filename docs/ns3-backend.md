@@ -134,7 +134,7 @@ net.deploy_routing(paths, routing_mode="Per-hop")
 
 net.udp_traffic() \
     .flow(src=0, dst=1, rate="10Mbps", size_bytes=1_000_000,
-          start_s=0.05, stop_s=0.8) \
+          start_s=0.05, stop_s=0.9) \
     .install()
 net.start()
 ```
@@ -150,9 +150,10 @@ reach through `net._backend`:
 # One-way UDP client/server traffic, h0 -> h1.
 # Scheduler: use rate, packets_per_second, or interval_s; not more than one.
 # End by duration_s or stop_s; size by size_bytes or num_packets.
+# 1 MB at 10 Mbps takes 0.8 s, so the flow needs at least that long.
 net.udp_traffic() \
     .flow(0, 1, rate="10Mbps", size_bytes=1_000_000,
-          start_s=0.05, duration_s=0.75) \
+          start_s=0.05, duration_s=0.85) \
     .install()
 
 # Two independent one-way flows.
@@ -186,7 +187,7 @@ net.tcp_traffic() \
 
 # TCP OnOff: rate-shaped TCP with an optional total-byte cap.
 net.tcp_traffic() \
-    .onoff(0, 1, rate="100Mbps", size_bytes=10_000_000,
+    .onoff(0, 1, rate="100Mbps", size_bytes=5_000_000,
           packet_size_bytes=1448, duration_s=0.75) \
     .install()
 ```
@@ -202,6 +203,13 @@ Both TCP and UDP also support rate-shaped OnOff traffic. `size_bytes` is the
 optional OnOff byte cap; if a byte cap and duration are provided without an
 explicit rate, the builder derives the rate from `bytes * 8 / duration`.
 
+A flow sends nothing after its own stop time or after `simulation_stop_s`,
+whichever comes first. The builder emits a `RuntimeWarning` naming the flow
+when it starts too late to run at all, or when its size, rate and start time
+show that it cannot send everything in time. One-way UDP flows need a
+`packet_size_bytes` of 12 to 65507, and two flows of the same protocol to the
+same host cannot share an explicit `port`; both raise `ValueError`.
+
 Each builder is single-use: after `.install()`, adding more flows or
 installing again raises `RuntimeError`. `.install()` returns a list of
 `InstalledTraffic` objects. After `net.start()` runs the simulator,
@@ -214,8 +222,17 @@ installed = (
     .install()
 )
 net.start()
-print(installed[0].stats().fct_s)
+stats = installed[0].stats()
+print(stats.completed, stats.fct_s)
 ```
+
+For a flow with a fixed size (`size_bytes` or `num_packets`),
+`stats.size_bytes` is the payload it was asked to send and `stats.completed`
+says whether all of it arrived before the run ended. `stats.fct_s`, the flow
+completion time, is `None` unless the flow completed, so a transfer cut off
+by `simulation_stop_s` cannot be mistaken for a fast one;
+`stats.elapsed_s` is the time from the first packet sent to the last one
+received in either case. Flows without a fixed size have `completed=None`.
 
 ### 1.6 `BaseNetwork` parameters for an ns-3 simulation
 
@@ -240,8 +257,10 @@ The table lists the parameters most relevant to an ns-3 run.
 | `host_link_delay_us` | int | ns-3 | Host↔ToR propagation delay; overrides `link_delay_us` |
 | `ocs_link_delay_us` | int | ns-3 | ToR↔OCS propagation delay; overrides `link_delay_us` |
 | `cq_buffer_bytes` | int | ns-3 | Packet memory of each ToR, shared by all slices, uplinks and the host port; default `64_000_000` (as on a Tofino 2). Each output port is guaranteed 4 KB of it, or less if the buffer is smaller than 8 KB per port |
-| `simulation_stop_s` | float | ns-3 | Simulated-seconds budget before `run()` returns |
-| `snapshot_interval_us` | int | ns-3 | Dashboard sampling cadence, at least 1; default is one sample per slice |
+| `simulation_stop_s` | float | ns-3 | Simulated-seconds budget before `run()` returns; must be positive |
+| `snapshot_interval_us` | int | ns-3 | Dashboard sampling cadence, at least 1. Default: one sample per slice, but no more often than every 1 ms (`1_000`), because each sample is a database write; an explicit value is used as given |
+| `seed` | int | ns-3 | ns-3 random seed (`RngSeedManager::SetSeed`), at least 1; default `1`. Only random VLB draws random numbers in the switches |
+| `rng_run` | int | ns-3 | ns-3 run number (`RngSeedManager::SetRun`), at least 0; default `1`. Change it for independent repetitions with the same seed |
 | `verify_sr_cur_node` | bool | ns-3 | Opt-in P4-style `verify_desired_node` for source routing |
 | `admission_control` | bool | ns-3 | Per-hop routing only: when a packet cannot leave in the slice its route gives, because that slice is already full or the packet arrived too late to finish sending in it, use the route of the next slice with room. If there is none, or the option is off (the default), the packet waits for its original slice in a later cycle |
 
@@ -494,6 +513,15 @@ Technique Notes:
 - **Static topologies.** With one time slice the circuits never change, so any
   guardband only wastes time. `BaseNetwork` warns about it; set
   `guardband_us=0` (the default is 25 ms).
+- **Random VLB.** For the random first hop of
+  `routing_vlb(..., random=True)` the ToR draws one of all its uplinks
+  uniformly, whether or not it has a circuit at that moment, as the Tofino
+  data plane does. The packet then waits for that uplink's next circuit, and
+  is dropped (`NO_ROUTE`) if the uplink never has one. If the hop lands on
+  the packet's destination, it is delivered there.
+- **Reproducibility.** A run is determined by its script, `seed` and
+  `rng_run`. Each ToR draws from its own ns-3 random stream, numbered by its
+  ToR id, so the result does not depend on what ran earlier in the process.
 - **Source-route `cur_node` check.** Off by default for performance. Set
   `verify_sr_cur_node=True` as a backend kwarg to enable P4-style
   `verify_desired_node` semantics; misrouted SR packets then increment
