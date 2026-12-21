@@ -69,6 +69,17 @@ class TestDeviceManager(unittest.TestCase):
             t.join()
         self.assertEqual(self.client.overlaps, 0)
 
+    def test_init_creates_the_lock(self):
+        from unittest.mock import MagicMock, patch
+        backend = MagicMock()
+        backend.get_tor_switches.return_value = []
+        backend.get_optical_switches.return_value = []
+        with patch.dict(sys.modules, {"tswitch_CLI": MagicMock(), "runtime_CLI": MagicMock()}), \
+                patch.object(sys, "path", list(sys.path)):
+            manager = DeviceManager(backend, tor_ocs_ports=[0], nb_queue=4)
+        self.assertTrue(manager._rpc_lock.acquire(blocking=False))
+        self.assertEqual(manager._unreachable, set())
+
     def test_failed_queue_change_is_reported(self):
         self.assertTrue(self.manager.set_active_queue("tor0", 1))
         self.client.fail = True

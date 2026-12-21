@@ -9,6 +9,7 @@
 # https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
 import cmd
+import copy
 import functools
 import sys
 
@@ -17,7 +18,10 @@ def _reconfigures(command):
     """Run a CLI command that changes the topology as one uninterrupted change."""
     @functools.wraps(command)
     def locked(self, line):
-        with self.base_network.reconfig_lock:
+        net = self.base_network
+        with net.reconfig_lock:
+            # What _redeploy() goes back to if the change is refused.
+            self._topo_before = (copy.deepcopy(net.slice_to_topo), net.nb_time_slices)
             return command(self, line)
     return locked
 
@@ -95,6 +99,19 @@ class OpticalCLI(cmd.Cmd):
     # Topology commands
     # ------------------------------------------------------------------
 
+    def _redeploy(self):
+        """Deploy the topology a command just changed, or undo the change."""
+        net = self.base_network
+        try:
+            deployed = net.deploy_topo()
+        except Exception as exc:
+            print(f"Topology change refused: {exc}")
+            deployed = False
+        if not deployed:
+            net.slice_to_topo, net.nb_time_slices = self._topo_before
+        if net.arch_mode == "TA":
+            net.activate_calendar_queue()
+
     @_reconfigures
     def do_connect(self, line):
         """Connect two nodes by reconfiguring OCS.
@@ -146,10 +163,7 @@ class OpticalCLI(cmd.Cmd):
             print("e.g. connect 0 1 2 or connect 0 h1 h2")
             return
 
-        self.base_network.dashboard.update_topology(self.base_network.slice_to_topo)
-        self.base_network.deploy_topo()
-        if self.base_network.arch_mode == "TA":
-            self.base_network.activate_calendar_queue()
+        self._redeploy()
 
     @_reconfigures
     def do_disconnect(self, line):
@@ -196,10 +210,7 @@ class OpticalCLI(cmd.Cmd):
             print("e.g. disconnect 0 1 2 or disconnect 0 h1 h2")
             return
 
-        self.base_network.dashboard.update_topology(self.base_network.slice_to_topo)
-        self.base_network.deploy_topo()
-        if self.base_network.arch_mode == "TA":
-            self.base_network.activate_calendar_queue()
+        self._redeploy()
 
     # ------------------------------------------------------------------
     # Monitoring commands

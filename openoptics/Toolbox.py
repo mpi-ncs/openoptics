@@ -394,9 +394,13 @@ class BaseNetwork:
                             prev_circuits = circuits
                             with self.reconfig_lock:
                                 self.pause_calendar_queue()
-                                if not self.deploy_topo(circuits, start_fresh=True):
-                                    raise RuntimeError("Topology deployment failed.")
-                                self.activate_calendar_queue()
+                                try:
+                                    if not self.deploy_topo(circuits, start_fresh=True):
+                                        raise RuntimeError("Topology deployment failed.")
+                                finally:
+                                    # Also after a refused update, which keeps
+                                    # the old topology: never leave them paused.
+                                    self.activate_calendar_queue()
 
                     stop_event.wait(timeout=update_interval)
             except Exception as exc:
@@ -592,25 +596,26 @@ class BaseNetwork:
                 self._backend.set_nb_time_slices(nb_time_slices)
             self.nb_time_slices = nb_time_slices
 
-            if not self.nodes_created:
+            created = self.nodes_created
+            if not created:
                 self.create_nodes()
                 self.nodes_created = True
-            else:
-                self.dashboard.update_topology(self.slice_to_topo)
 
             if hasattr(self._backend, 'gen_schedule'):
                 self._backend.gen_schedule(self.slice_to_topo)
+            if created:
+                self.dashboard.update_topology(self.slice_to_topo)
+
+            print("Deploying optical topologies...")
+
+            self._backend.clear_table(
+                switch_name="ocs",
+                table="ocs_schedule",
+            )
+            self.setup_ocs()
         except Exception:
             self.slice_to_topo, self.nb_time_slices = previous
             raise
-
-        print("Deploying optical topologies...")
-
-        self._backend.clear_table(
-            switch_name="ocs",
-            table="ocs_schedule",
-        )
-        self.setup_ocs()
 
         return True
 

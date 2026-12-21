@@ -12,6 +12,7 @@ import io
 import os
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -660,6 +661,28 @@ class TestRefusedTopologyChangesNothing(unittest.TestCase):
             self.net.deploy_topo([(0, 0, 1, 0, 0), (0, 2, 9, 0, 0)], start_fresh=True)
         self.assert_unchanged()
 
+    def test_ocs_load_fails(self):
+        self.net.setup_ocs = MagicMock(side_effect=RuntimeError("ocs"))
+        with self.assertRaises(RuntimeError):
+            self.net.deploy_topo([(0, 0, 1, 0, 0)], start_fresh=True)
+        self.assertEqual(self.net.nb_time_slices, 3)
+        self.assertEqual(
+            {ts: sorted(g.edges) for ts, g in self.net.slice_to_topo.items()}, self.edges)
+
+    def test_cli_change_the_backend_refuses_is_undone(self):
+        from openoptics.OpticalCLI import OpticalCLI
+        cli = OpticalCLI.__new__(OpticalCLI)
+        cli.base_network = self.net
+        self.net.dashboard = MagicMock()
+        self.backend.gen_schedule = MagicMock(side_effect=ValueError("no circuit left"))
+        node, peer = self.edges[0][0]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.do_disconnect(f"0 {node} {peer}")     # does not raise out of the CLI
+        self.assertIn("no circuit left", out.getvalue())
+        self.assert_unchanged()
+        self.net.dashboard.update_topology.assert_not_called()
+
     def test_backend_refuses_the_schedule(self):
         self.backend.gen_schedule = MagicMock(side_effect=ValueError("no guardband"))
         with self.assertRaises(ValueError):
@@ -692,6 +715,24 @@ class TestActivateCalendarQueue(unittest.TestCase):
         # Their queue to the old peer must not stay active.
         self.assertEqual(self.active()[f"tor{node}"], node)
         self.assertEqual(self.active()[f"tor{peer}"], peer)
+
+    def test_refused_update_does_not_leave_the_queues_paused(self):
+        self.net.device_manager.get_device_metric.return_value = {}
+        self.net.start_monitor = MagicMock()
+        before = sorted(self.net.slice_to_topo[0].edges)
+        refused = threading.Event()
+
+        def topo_func(nb_node, nb_link, traffic_matrix, prev_circuits):
+            refused.set()
+            return [(0, 0, 1, 0, 0), (0, 0, 2, 0, 0)]    # port 0 of node 0 twice
+
+        self.net.start_cli = lambda: refused.wait(5) and time.sleep(0.2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "topology update failed"):
+                self.net.start_traffic_aware(topo_func=topo_func, update_interval=60)
+        self.assertEqual(sorted(self.net.slice_to_topo[0].edges), before)
+        node, peer = before[0]
+        self.assertEqual(self.active()[f"tor{node}"], peer)
 
     def test_topology_update_waits_for_a_running_cli_change(self):
         """The update thread holds off while the CLI is in the middle of a change."""
