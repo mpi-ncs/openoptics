@@ -8,9 +8,13 @@
 # License text: Creative Commons NC BY SA 4.0
 # https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en
 
+import logging
 import sys
+import threading
 
 from openoptics.backends.base import BackendBase
+
+logger = logging.getLogger(__name__)
 
 
 class DeviceManager:
@@ -23,6 +27,12 @@ class DeviceManager:
         sys.path.insert(1, "../behavioral-model/tools")
         from tswitch_CLI import TorSwitchAPI
         import runtime_CLI
+
+        # A Thrift client is one socket and must not be used by two threads at
+        # once; the dashboard collector, the traffic-aware thread and the CLI
+        # all call in here.
+        self._rpc_lock = threading.Lock()
+        self._unreachable = set()  # switches already reported
 
         self.switches = backend.get_tor_switches()
         self.optical_switches = backend.get_optical_switches()
@@ -72,7 +82,9 @@ class DeviceManager:
         dict_device_metric = {}
         for sw_name, switch_client in self.switch_clients.items():
             try:
-                device_metric = switch_client.get_device_metric()
+                with self._rpc_lock:
+                    device_metric = switch_client.get_device_metric()
+                self._unreachable.discard(sw_name)
                 dict_device_metric[sw_name] = {
                     "pq_depth": {},
                     "pq_latency": {},
@@ -89,7 +101,11 @@ class DeviceManager:
                     # from a PHV-truncated timestamp. Not a real latency.
                     if mean is not None and mx is not None and mean >= 0 and mx >= 0:
                         dict_device_metric[sw_name]["pq_latency"][key] = (int(mean), int(mx))
-            except Exception:
+            except Exception as exc:
+                if sw_name not in self._unreachable:
+                    # Once per outage, not once per poll.
+                    self._unreachable.add(sw_name)
+                    logger.warning("Cannot read metrics from %s: %r", sw_name, exc)
                 dict_device_metric[sw_name] = {
                     "pq_depth": {}, "pq_latency": {}, "drop_ctr": 0,
                 }
@@ -120,8 +136,9 @@ class DeviceManager:
             per_port: dict = {}
             for port in range(nb_ports):
                 try:
-                    hit = std_client.bm_counter_read(0, self._OCS_HIT_COUNTER, port)
-                    miss = std_client.bm_counter_read(0, self._OCS_MISS_COUNTER, port)
+                    with self._rpc_lock:
+                        hit = std_client.bm_counter_read(0, self._OCS_HIT_COUNTER, port)
+                        miss = std_client.bm_counter_read(0, self._OCS_MISS_COUNTER, port)
                 except Exception:
                     if not self._ocs_counters_warned:
                         print(
@@ -136,17 +153,24 @@ class DeviceManager:
             result[sw_name] = per_port
         return result
 
-    def set_active_queue(self, sw_name, active_qid):
+    def set_active_queue(self, sw_name, active_qid) -> bool:
         """
         Set the active queue for a specific switch.
 
         Args:
             sw_name: The name of the switch to configure
             active_qid: The ID of the queue to set as active
+
+        Returns:
+            bool: Whether the switch took the change.
         """
         try:
-            self.switch_clients[sw_name].set_active_queue(active_qid)
-        except Exception:
-            return
+            with self._rpc_lock:
+                self.switch_clients[sw_name].set_active_queue(active_qid)
+        except Exception as exc:
+            logger.warning(
+                "Cannot set the active queue of %s to %s: %r", sw_name, active_qid, exc)
+            return False
         if self._event_publisher is not None:
             self._event_publisher.emit(sw_name, active_qid)
+        return True
