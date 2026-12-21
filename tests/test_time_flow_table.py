@@ -85,6 +85,15 @@ class TestStep(unittest.TestCase):
         self.assertEqual(step.step_type, "node")
         self.assertEqual(step.send_node, 3)
 
+    def test_str_of_node_step_names_the_node_only(self):
+        text = str(Step(cur_node=0, step_type="node", send_node=3))
+        self.assertIn("to node 3", text)
+        self.assertNotIn("via port", text)
+
+    def test_str_of_port_step_names_slice_and_port(self):
+        text = str(Step(cur_node=0, step_type="port", send_port=1, send_ts=2))
+        self.assertIn("at 2 time slice via port 1", text)
+
     def test_invalid_step_type_raises(self):
         with self.assertRaises(AssertionError):
             Step(step_type="invalid")

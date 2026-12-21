@@ -69,6 +69,16 @@ class TestHelperFunctions(unittest.TestCase):
 
 class TestRoundRobin(unittest.TestCase):
 
+    def test_odd_node_list_is_not_modified(self):
+        nodes = [0, 1, 2]
+        OpticalTopo.round_robin(nodes=nodes)
+        self.assertEqual(nodes, [0, 1, 2])
+
+    def test_even_node_list_is_not_modified(self):
+        nodes = [0, 1, 2, 3]
+        OpticalTopo.round_robin(nodes=nodes)
+        self.assertEqual(nodes, [0, 1, 2, 3])
+
     def test_4_nodes_produces_3_time_slices(self):
         circuits = OpticalTopo.round_robin(nb_node=4)
         ts_set = {c[0] for c in circuits}

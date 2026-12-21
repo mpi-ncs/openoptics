@@ -30,7 +30,5 @@ if __name__ == "__main__":
 
     net.start_traffic_aware(
         OpticalTopo.bipartite_matching,
-        OpticalRouting.routing_direct_ta,
-        routing_mode="Per-hop",
         update_interval=2,
     )

@@ -39,9 +39,8 @@ def path2entries(
     entries = {}
     for path in paths:
         hops = []
-        if routing_mode == "Per-hop":
-            path.steps = [path.steps[0]]
-        for step in path.steps:
+        steps = path.steps[:1] if routing_mode == "Per-hop" else path.steps
+        for step in steps:
             if step.step_type == "port":
                 hops.append(
                     TimeFlowHop(
@@ -232,7 +231,12 @@ def tor_table_routing_source(entry: TimeFlowEntry, nb_time_slices=None) -> List[
                 action=action,
                 match_keys={"dst": entry.dst, "arrival_ts": arrival_ts},
                 action_params={"hops": [
-                    (hop.cur_node, arrival_ts, hop.send_port_or_node)
+                    (
+                        hop.cur_node,
+                        # A hop that forwards by node keeps ANY.
+                        ANY if hop.send_ts == ANY else arrival_ts,
+                        hop.send_port_or_node,
+                    )
                     for hop in entry.hops
                 ]},
             )
@@ -272,7 +276,8 @@ def tor_table_routing_per_hop(entry: TimeFlowEntry, nb_time_slices=None) -> List
 
     if entry.arrival_ts is None:
         # Wildcard arrival_ts: generate one entry per time slice.
-        # Both match key and send_ts action param use the same loop variable.
+        # Both match key and send_ts action param use the same loop variable,
+        # unless the hop forwards by node (send_ts is ANY).
         return [
             TableEntry(
                 table="per_hop_routing",
@@ -280,7 +285,7 @@ def tor_table_routing_per_hop(entry: TimeFlowEntry, nb_time_slices=None) -> List
                 match_keys={"dst": entry.dst, "arrival_ts": arrival_ts},
                 action_params={
                     "cur_node": hop.cur_node,
-                    "send_ts": arrival_ts,
+                    "send_ts": ANY if hop.send_ts == ANY else arrival_ts,
                     "send_port": hop.send_port_or_node,
                 },
             )

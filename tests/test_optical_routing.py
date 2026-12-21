@@ -638,5 +638,32 @@ class TestRoutingEarliest(unittest.TestCase):
             OpticalRouting.routing_earliest(topo, 100, 10, 0)
 
 
+
+class TestRoutingHohoLongSchedule(unittest.TestCase):
+    """A source may have to wait more than 1024 slices for its circuit."""
+
+    NB_TS = 1100
+
+    def _topo(self):
+        topo = {}
+        for ts in range(self.NB_TS):
+            topo[ts] = nx.DiGraph()
+            topo[ts].add_nodes_from([0, 1])
+        topo[0].add_edge(0, 1, port1=0, port2=0)
+        topo[0].add_edge(1, 0, port1=0, port2=0)
+        return topo
+
+    def test_unbounded_returns_a_path_for_every_slice(self):
+        paths = OpticalRouting.routing_hoho(self._topo())
+        self.assertEqual(len(paths), 2 * self.NB_TS)
+
+    def test_max_hop_returns_a_path_for_every_slice(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            paths = OpticalRouting.routing_hoho(self._topo(), max_hop=2)
+        self.assertEqual(len(paths), 2 * self.NB_TS)
+
+
 if __name__ == "__main__":
     unittest.main()

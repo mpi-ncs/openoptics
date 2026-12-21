@@ -79,8 +79,8 @@ def round_robin(nb_node=None, nodes=None, port1=0, port2=0,
         nodes = list(range(nb_node))
     else:
         nb_node = len(nodes)
-        if isinstance(nodes, np.ndarray):
-            nodes = nodes.tolist()
+        # Copy: the list is padded and rotated below.
+        nodes = nodes.tolist() if isinstance(nodes, np.ndarray) else list(nodes)
 
     # assert nb_node % 2 == 0, "Round-robin needs number of nodes to be even."
     if nb_node % 2 == 1:
